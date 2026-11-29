@@ -26,6 +26,10 @@ function authError(auth: { ok: false; error: string; status: number }) {
   );
 }
 
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
 // GET: Retrieve one email template
 export async function GET(
   request: NextRequest,
@@ -106,7 +110,11 @@ export async function PUT(
 
     if (!name || name.length > 150) {
       return NextResponse.json(
-        { success: false, error: "Template name is required and must not exceed 150 characters." },
+        {
+          success: false,
+          error:
+            "Template name is required and must not exceed 150 characters.",
+        },
         { status: 400 }
       );
     }
@@ -121,7 +129,10 @@ export async function PUT(
 
     if (!subject || subject.length > 250) {
       return NextResponse.json(
-        { success: false, error: "Subject is required and must not exceed 250 characters." },
+        {
+          success: false,
+          error: "Subject is required and must not exceed 250 characters.",
+        },
         { status: 400 }
       );
     }
@@ -154,7 +165,10 @@ export async function PUT(
       (typeof description !== "string" || description.length > 1000)
     ) {
       return NextResponse.json(
-        { success: false, error: "Description must not exceed 1000 characters." },
+        {
+          success: false,
+          error: "Description must not exceed 1000 characters.",
+        },
         { status: 400 }
       );
     }
@@ -170,7 +184,36 @@ export async function PUT(
       (typeof previewText !== "string" || previewText.length > 500)
     ) {
       return NextResponse.json(
-        { success: false, error: "Preview text must not exceed 500 characters." },
+        {
+          success: false,
+          error: "Preview text must not exceed 500 characters.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Validate Reply-To
+    const replyTo =
+      body.reply_to !== undefined
+        ? typeof body.reply_to === "string"
+          ? body.reply_to.trim() || null
+          : null
+        : existingTemplate.reply_to ?? null;
+
+    if (
+      body.reply_to !== undefined &&
+      body.reply_to !== null &&
+      typeof body.reply_to !== "string"
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Reply-To must be a valid email address." },
+        { status: 400 }
+      );
+    }
+
+    if (replyTo && (replyTo.length > 254 || !isValidEmail(replyTo))) {
+      return NextResponse.json(
+        { success: false, error: "Reply-To must be a valid email address." },
         { status: 400 }
       );
     }
@@ -186,7 +229,10 @@ export async function PUT(
       (typeof textContent !== "string" || textContent.length > 500000)
     ) {
       return NextResponse.json(
-        { success: false, error: "Text content must not exceed 500000 characters." },
+        {
+          success: false,
+          error: "Text content must not exceed 500000 characters.",
+        },
         { status: 400 }
       );
     }
@@ -213,6 +259,7 @@ export async function PUT(
       description,
       subject,
       preview_text: previewText,
+      reply_to: replyTo,
       html_content: htmlContent,
       text_content: textContent,
       category,
@@ -248,6 +295,7 @@ export async function PUT(
           name,
           subject,
           category,
+          reply_to: replyTo,
         },
       });
 
@@ -265,7 +313,8 @@ export async function PUT(
     console.error("Update email template error:", error);
 
     return NextResponse.json(
-      { success: false, error: "Failed to update email template." },
+      { success: false, error: "Failed to update email template.",
+      },
       { status: 500 }
     );
   }

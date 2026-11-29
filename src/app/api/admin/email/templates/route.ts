@@ -1,3 +1,4 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { requireEmailSuperAdmin } from "@/lib/email-admin-auth";
 import { supabaseServer } from "@/lib/supabase-server";
@@ -19,6 +20,10 @@ function authError(auth: { ok: false; error: string; status: number }) {
     { success: false, error: auth.error },
     { status: auth.status }
   );
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
 // GET: List email templates
@@ -87,7 +92,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: "Template name is required and must not exceed 150 characters.",
+          error:
+            "Template name is required and must not exceed 150 characters.",
         },
         { status: 400 }
       );
@@ -132,7 +138,10 @@ export async function POST(request: NextRequest) {
       (typeof description !== "string" || description.length > 1000)
     ) {
       return NextResponse.json(
-        { success: false, error: "Description must not exceed 1000 characters." },
+        {
+          success: false,
+          error: "Description must not exceed 1000 characters.",
+        },
         { status: 400 }
       );
     }
@@ -148,7 +157,36 @@ export async function POST(request: NextRequest) {
       (typeof previewText !== "string" || previewText.length > 500)
     ) {
       return NextResponse.json(
-        { success: false, error: "Preview text must not exceed 500 characters." },
+        {
+          success: false,
+          error: "Preview text must not exceed 500 characters.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Validate Reply-To email
+    const replyTo =
+      body.reply_to === undefined || body.reply_to === null
+        ? null
+        : typeof body.reply_to === "string"
+          ? body.reply_to.trim()
+          : null;
+
+    if (
+      body.reply_to !== undefined &&
+      body.reply_to !== null &&
+      typeof body.reply_to !== "string"
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Reply-To must be a valid email address." },
+        { status: 400 }
+      );
+    }
+
+    if (replyTo && (replyTo.length > 254 || !isValidEmail(replyTo))) {
+      return NextResponse.json(
+        { success: false, error: "Reply-To must be a valid email address." },
         { status: 400 }
       );
     }
@@ -164,7 +202,10 @@ export async function POST(request: NextRequest) {
       (typeof textContent !== "string" || textContent.length > 500000)
     ) {
       return NextResponse.json(
-        { success: false, error: "Text content must not exceed 500000 characters." },
+        {
+          success: false,
+          error: "Text content must not exceed 500000 characters.",
+        },
         { status: 400 }
       );
     }
@@ -187,13 +228,14 @@ export async function POST(request: NextRequest) {
       typeof body.is_active === "boolean" ? body.is_active : true;
 
     // Create template
-    const { data: template, error: insertError } = await supabaseServer
+       const { data: template, error: insertError } = await supabaseServer
       .from("email_templates")
       .insert({
         name,
         description,
         subject,
         preview_text: previewText,
+        reply_to: replyTo,
         html_content: htmlContent,
         text_content: textContent,
         category,
@@ -226,6 +268,7 @@ export async function POST(request: NextRequest) {
           subject,
           category,
           is_active: isActive,
+          reply_to: replyTo,
         },
       });
 

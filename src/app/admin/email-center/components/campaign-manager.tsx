@@ -5,7 +5,6 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
 type CampaignAudience = "all" | "individual" | "family" | "school" | "custom";
-
 type CampaignStatus =
   | "draft"
   | "scheduled"
@@ -32,19 +31,71 @@ type Campaign = {
   opened_count?: number;
   clicked_count?: number;
   failed_count?: number;
+  recipient_snapshot_status?: "pending" | "initializing" | "ready" | "failed";
+  total_recipients?: number;
+  skipped_count?: number;
 };
 
-type CampaignResponseData = {
-  campaign?: Campaign;
-  campaigns?: Campaign[];
+type CampaignMonitorRecipient = {
+  id: string;
+  email: string;
+  recipient_name?: string | null;
+  status: string;
+  attempts?: number | null;
+  last_error?: string | null;
+  resend_id?: string | null;
+  sent_at?: string | null;
+  delivered_at?: string | null;
+  opened_at?: string | null;
+  clicked_at?: string | null;
+  updated_at?: string | null;
+};
+
+type CampaignMonitorResponse = {
+  success?: boolean;
+  error?: string;
+  message?: string;
+  campaign?: {
+    id: string;
+    name: string;
+    subject: string;
+    status: CampaignStatus;
+    audience_type: string;
+    recipient_snapshot_status?: string;
+    total_recipients?: number | null;
+    sent_count?: number | null;
+    failed_count?: number | null;
+    skipped_count?: number | null;
+    started_at?: string | null;
+    completed_at?: string | null;
+    updated_at?: string | null;
+  };
+  counts?: Record<string, number>;
+  total_from_statuses?: number;
+  recent_recipients?: CampaignMonitorRecipient[];
+  generated_at?: string;
+};
+
+
+type CampaignPreviewResponse = {
+  success?: boolean;
+  error?: string;
+  message?: string;
+  campaign?: { id: string; name: string; subject: string; audience_type: string; status: string };
+  preview?: { total_recipients: number; breakdown: Record<string, number>; excluded: Record<string, number> };
 };
 
 type ApiResponse = {
   success?: boolean;
-  data?: Campaign | Campaign[] | CampaignResponseData;
+  data?:
+    | Campaign
+    | Campaign[]
+    | { campaign?: Campaign; campaigns?: Campaign[] };
   campaign?: Campaign;
   campaigns?: Campaign[];
   error?: string;
+  message?: string;
+  resend_id?: string | null;
 };
 
 const audienceLabels: Record<CampaignAudience, string> = {
@@ -83,17 +134,15 @@ function campaignsFrom(result: ApiResponse): Campaign[] {
     return result.data;
   }
 
-  if (
-    result.data &&
-    !Array.isArray(result.data) &&
-    "campaigns" in result.data &&
-    Array.isArray(result.data.campaigns)
-  ) {
-    return result.data.campaigns;
+  if (result.data && !Array.isArray(result.data)) {
+    if ("campaigns" in result.data && Array.isArray(result.data.campaigns)) {
+      return result.data.campaigns;
+    }
   }
 
   return [];
 }
+
 
 function campaignFrom(result: ApiResponse): Campaign | null {
   if (result.campaign) {
@@ -113,14 +162,13 @@ function campaignFrom(result: ApiResponse): Campaign | null {
   return null;
 }
 
-function fmtDate(value?: string) {
+
+function fmtDate(value?: string | null) {
   if (!value) return "—";
 
-  const date = new Date(value);
+  const d = new Date(value);
 
-  return Number.isNaN(date.getTime())
-    ? "—"
-    : date.toLocaleString();
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
 }
 
 function statusCss(status: CampaignStatus): React.CSSProperties {
@@ -161,6 +209,30 @@ export default function CampaignManager() {
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
 
+  // Audience preview state
+  const [previewCampaign, setPreviewCampaign] = useState<Campaign | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [previewData, setPreviewData] = useState<CampaignPreviewResponse | null>(null);
+
+  // Campaign monitoring state (read-only)
+  const [monitorCampaign, setMonitorCampaign] = useState<Campaign | null>(null);
+  const [monitorLoading, setMonitorLoading] = useState(false);
+  const [monitorError, setMonitorError] = useState("");
+  const [monitorData, setMonitorData] = useState<CampaignMonitorResponse | null>(null);
+
+  // Test email state
+  const [testCampaign, setTestCampaign] = useState<Campaign | null>(null);
+  const [testRecipient, setTestRecipient] = useState("");
+  const [testSending, setTestSending] = useState(false);
+  const [testError, setTestError] = useState("");
+  const [testMessage, setTestMessage] = useState("");
+
+  // Campaign sending controls (deliberately limited to 10 recipients per action)
+  const [campaignActionId, setCampaignActionId] = useState<string | null>(null);
+  const [campaignActionError, setCampaignActionError] = useState("");
+  const [campaignActionMessage, setCampaignActionMessage] = useState("");
+
   const authHeaders = useCallback(async () => {
     const {
       data: { session },
@@ -168,9 +240,7 @@ export default function CampaignManager() {
     } = await supabase.auth.getSession();
 
     if (sessionError || !session?.access_token) {
-      throw new Error(
-        "Your session has expired. Please sign in again."
-      );
+      throw new Error("Your session has expired. Please sign in again.");
     }
 
     return {
@@ -186,28 +256,21 @@ export default function CampaignManager() {
     try {
       const headers = await authHeaders();
 
-      const response = await fetch(
-        "/api/admin/email/campaigns",
-        {
-          headers,
-          cache: "no-store",
-        }
-      );
+      const res = await fetch("/api/admin/email/campaigns", {
+        headers,
+        cache: "no-store",
+      });
 
-      const json: ApiResponse = await response.json();
+      const json: ApiResponse = await res.json();
 
-      if (!response.ok || json.success === false) {
-        throw new Error(
-          json.error || "Could not load campaign list."
-        );
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Could not load campaign list.");
       }
 
       setItems(campaignsFrom(json));
-    } catch (err) {
+    } catch (e) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Campaign loading failed."
+        e instanceof Error ? e.message : "Campaign loading failed."
       );
     } finally {
       setLoading(false);
@@ -239,69 +302,220 @@ export default function CampaignManager() {
     try {
       const headers = await authHeaders();
 
-      const response = await fetch(
-        `/api/admin/email/campaigns/${encodeURIComponent(
-          campaign.id
-        )}`,
+      const res = await fetch(
+        `/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}`,
         {
           headers,
           cache: "no-store",
         }
       );
 
-      const json: ApiResponse = await response.json();
+      const json: ApiResponse = await res.json();
 
-      if (!response.ok || json.success === false) {
-        throw new Error(
-          json.error || "Unable to retrieve draft."
-        );
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Unable to retrieve draft.");
       }
 
-      const fullCampaign = campaignFrom(json) ?? campaign;
+      const full = campaignFrom(json) ?? campaign;
 
-      if (fullCampaign.status !== "draft") {
-        throw new Error(
-          "This campaign is no longer a draft."
-        );
+      if (full.status !== "draft") {
+        throw new Error("This campaign is no longer a draft.");
       }
 
-      setEditId(fullCampaign.id);
+      setEditId(full.id);
 
       setForm({
-        name: fullCampaign.name ?? "",
-        subject: fullCampaign.subject ?? "",
-        preview_text: fullCampaign.preview_text ?? "",
-        html_content: fullCampaign.html_content ?? "",
-        text_content: fullCampaign.text_content ?? "",
-        reply_to: fullCampaign.reply_to ?? "",
-        audience_type: fullCampaign.audience_type ?? "all",
+        name: full.name ?? "",
+        subject: full.subject ?? "",
+        preview_text: full.preview_text ?? "",
+        html_content: full.html_content ?? "",
+        text_content: full.text_content ?? "",
+        reply_to: full.reply_to ?? "",
+        audience_type: full.audience_type ?? "all",
       });
 
       setEditor(true);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to open draft."
-      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to open draft.");
     } finally {
       setSaving(false);
     }
   };
 
-  const updateField = (
-    key: keyof typeof emptyForm,
-    value: string
-  ) => {
-    setForm((previous) => ({
-      ...previous,
-      [key]: value,
-    }));
+  const openAudiencePreview = async (campaign: Campaign) => {
+    setPreviewCampaign(campaign);
+    setPreviewLoading(true);
+    setPreviewError("");
+    setPreviewData(null);
+
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/preview`, {
+        headers,
+        cache: "no-store",
+      });
+      const json: CampaignPreviewResponse = await res.json();
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Unable to preview campaign audience.");
+      }
+      setPreviewData(json);
+    } catch (e) {
+      setPreviewError(e instanceof Error ? e.message : "Audience preview failed.");
+    } finally {
+      setPreviewLoading(false);
+    }
   };
 
-  const save = async (
-    event: React.FormEvent<HTMLFormElement>
-  ) => {
+
+  const closeAudiencePreview = () => {
+    if (previewLoading) return;
+    setPreviewCampaign(null);
+    setPreviewData(null);
+    setPreviewError("");
+  };
+
+
+  const openMonitor = async (campaign: Campaign) => {
+    setMonitorCampaign(campaign);
+    setMonitorLoading(true);
+    setMonitorError("");
+    setMonitorData(null);
+
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/monitor`, {
+        headers,
+        cache: "no-store",
+      });
+      const json: CampaignMonitorResponse = await res.json();
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Unable to load campaign monitoring data.");
+      }
+      setMonitorData(json);
+    } catch (e) {
+      setMonitorError(e instanceof Error ? e.message : "Campaign monitoring failed.");
+    } finally {
+      setMonitorLoading(false);
+    }
+  };
+
+
+  const refreshMonitor = async () => {
+    if (!monitorCampaign) return;
+    await openMonitor(monitorCampaign);
+    await load();
+  };
+
+
+  const closeMonitor = () => {
+    if (monitorLoading) return;
+    setMonitorCampaign(null);
+    setMonitorData(null);
+    setMonitorError("");
+  };
+
+
+  const openTestEmail = (campaign: Campaign) => {
+    setTestCampaign(campaign);
+    setTestRecipient("");
+    setTestError("");
+    setTestMessage("");
+  };
+
+  const closeTestEmail = () => {
+    if (testSending) return;
+
+    setTestCampaign(null);
+    setTestRecipient("");
+    setTestError("");
+    setTestMessage("");
+  };
+
+  const sendTestEmail = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setTestError("");
+    setTestMessage("");
+
+    if (!testCampaign) return;
+
+    const recipient = testRecipient.trim();
+
+    if (!recipient) {
+      setTestError("Enter an email address to receive the test email.");
+      return;
+    }
+
+    setTestSending(true);
+
+    try {
+      const headers = await authHeaders();
+
+      const res = await fetch(
+        `/api/admin/email/campaigns/${encodeURIComponent(
+          testCampaign.id
+        )}/test-send`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ recipient }),
+        }
+      );
+
+      const json: ApiResponse = await res.json();
+
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Test email failed to send.");
+      }
+
+      setTestMessage(
+        json.message || "Test email sent successfully. Check the recipient inbox."
+      );
+    } catch (e) {
+      setTestError(
+        e instanceof Error ? e.message : "Unable to send test email."
+      );
+    } finally {
+      setTestSending(false);
+    }
+  };
+
+  const runCampaignAction = async (campaign: Campaign, mode: "initialize" | "process") => {
+    setCampaignActionError("");
+    setCampaignActionMessage("");
+
+    const promptText = mode === "initialize"
+      ? `Prepare the recipient snapshot for "${campaign.name}". This will freeze the current eligible audience for this campaign but will NOT send any emails. Continue?`
+      : `Send the next batch of up to 10 recipients for "${campaign.name}". Emails may be sent immediately. Continue?`;
+
+    if (!window.confirm(promptText)) return;
+
+    setCampaignActionId(campaign.id);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/send`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(mode === "initialize" ? { mode: "initialize" } : { mode: "process", batch_size: 10 }),
+      });
+      const json: ApiResponse = await res.json();
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || json.message || (mode === "initialize" ? "Campaign preparation failed." : "Batch sending failed."));
+      }
+      setCampaignActionMessage(json.message || (mode === "initialize" ? "Recipient snapshot prepared." : "Batch processing request completed."));
+      await load();
+    } catch (e) {
+      setCampaignActionError(e instanceof Error ? e.message : "Campaign action failed.");
+    } finally {
+      setCampaignActionId(null);
+    }
+  };
+
+
+  const updateField = (key: keyof typeof emptyForm, value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError("");
     setMessage("");
@@ -311,9 +525,7 @@ export default function CampaignManager() {
       !form.subject.trim() ||
       !form.html_content.trim()
     ) {
-      setError(
-        "Campaign name, subject, and HTML content are required."
-      );
+      setError("Campaign name, subject, and HTML content are required.");
       return;
     }
 
@@ -333,11 +545,9 @@ export default function CampaignManager() {
         audience_config: {},
       };
 
-      const response = await fetch(
+      const res = await fetch(
         editId
-          ? `/api/admin/email/campaigns/${encodeURIComponent(
-              editId
-            )}`
+          ? `/api/admin/email/campaigns/${encodeURIComponent(editId)}`
           : "/api/admin/email/campaigns",
         {
           method: editId ? "PUT" : "POST",
@@ -346,29 +556,17 @@ export default function CampaignManager() {
         }
       );
 
-      const json: ApiResponse = await response.json();
+      const json: ApiResponse = await res.json();
 
-      if (!response.ok || json.success === false) {
-        throw new Error(
-          json.error || "Draft save failed."
-        );
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Draft save failed.");
       }
 
       setEditor(false);
-
-      setMessage(
-        editId
-          ? "Draft updated successfully."
-          : "Draft created successfully."
-      );
-
+      setMessage(editId ? "Draft updated." : "Draft created.");
       await load();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to save draft."
-      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to save draft.");
     } finally {
       setSaving(false);
     }
@@ -386,13 +584,8 @@ export default function CampaignManager() {
     fontSize: 14,
   };
 
-  const drafts = items.filter(
-    (campaign) => campaign.status === "draft"
-  ).length;
-
-  const sent = items.filter(
-    (campaign) => campaign.status === "sent"
-  ).length;
+  const drafts = items.filter((c) => c.status === "draft").length;
+  const sent = items.filter((c) => c.status === "sent").length;
 
   return (
     <section style={{ marginBottom: 32 }}>
@@ -407,21 +600,11 @@ export default function CampaignManager() {
         }}
       >
         <div>
-          <h2
-            style={{
-              margin: 0,
-              fontSize: 21,
-              fontWeight: 900,
-            }}
-          >
+          <h2 style={{ margin: 0, fontSize: 21, fontWeight: 900 }}>
             Campaign Management
           </h2>
-
-          <p
-            className="sq-subtitle"
-            style={{ marginTop: 7 }}
-          >
-            Create and manage campaign drafts. Sending is not available here.
+          <p className="sq-subtitle" style={{ marginTop: 7 }}>
+            Create, manage, and test campaign drafts.
           </p>
         </div>
 
@@ -465,20 +648,18 @@ export default function CampaignManager() {
         </div>
       )}
 
-      {/* Campaign Statistics */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns:
-            "repeat(auto-fit,minmax(160px,1fr))",
+          gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))",
           gap: 12,
           marginBottom: 18,
         }}
       >
         {[
-          { label: "Total Campaigns", number: items.length },
-          { label: "Drafts", number: drafts },
-          { label: "Sent Campaigns", number: sent },
+          { label: "Total Campaigns", n: items.length },
+          { label: "Drafts", n: drafts },
+          { label: "Sent Campaigns", n: sent },
         ].map((stat) => (
           <div
             key={stat.label}
@@ -494,21 +675,13 @@ export default function CampaignManager() {
             >
               {stat.label}
             </div>
-
-            <div
-              style={{
-                fontSize: 28,
-                fontWeight: 900,
-                marginTop: 8,
-              }}
-            >
-              {stat.number}
+            <div style={{ fontSize: 28, fontWeight: 900, marginTop: 8 }}>
+              {stat.n}
             </div>
           </div>
         ))}
       </div>
 
-      {/* Campaign List */}
       <div className="sq-card" style={{ padding: 20 }}>
         <div
           style={{
@@ -520,13 +693,7 @@ export default function CampaignManager() {
             marginBottom: 16,
           }}
         >
-          <h3
-            style={{
-              margin: 0,
-              fontSize: 17,
-              fontWeight: 900,
-            }}
-          >
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
             Campaigns
           </h3>
 
@@ -536,7 +703,7 @@ export default function CampaignManager() {
             onClick={load}
             disabled={loading}
           >
-            {loading ? "Refreshing..." : "Refresh Campaigns"}
+            {loading ? "Refreshing…" : "Refresh Campaigns"}
           </button>
         </div>
 
@@ -548,7 +715,7 @@ export default function CampaignManager() {
               color: "var(--muted)",
             }}
           >
-            Loading campaigns...
+            Loading campaigns…
           </div>
         ) : items.length === 0 ? (
           <div
@@ -562,14 +729,9 @@ export default function CampaignManager() {
             <p style={{ margin: "0 0 12px", fontWeight: 800 }}>
               No campaigns yet
             </p>
-
-            <p
-              className="sq-subtitle"
-              style={{ margin: "0 0 16px" }}
-            >
+            <p className="sq-subtitle" style={{ margin: "0 0 16px" }}>
               Create your first campaign draft.
             </p>
-
             <button
               type="button"
               className="sq-button-primary"
@@ -584,7 +746,7 @@ export default function CampaignManager() {
               style={{
                 width: "100%",
                 borderCollapse: "collapse",
-                minWidth: 750,
+                minWidth: 850,
               }}
             >
               <thead>
@@ -597,9 +759,9 @@ export default function CampaignManager() {
                     "Sent",
                     "Delivered",
                     "Actions",
-                  ].map((heading) => (
+                  ].map((h) => (
                     <th
-                      key={heading}
+                      key={h}
                       style={{
                         textAlign: "left",
                         padding: "11px 9px",
@@ -609,25 +771,22 @@ export default function CampaignManager() {
                         borderBottom: "1px solid var(--border)",
                       }}
                     >
-                      {heading}
+                      {h}
                     </th>
                   ))}
                 </tr>
               </thead>
 
               <tbody>
-                {items.map((campaign) => (
-                  <tr key={campaign.id}>
+                {items.map((c) => (
+                  <tr key={c.id}>
                     <td
                       style={{
                         padding: "12px 9px",
                         borderBottom: "1px solid var(--border)",
                       }}
                     >
-                      <div style={{ fontWeight: 800 }}>
-                        {campaign.name}
-                      </div>
-
+                      <div style={{ fontWeight: 800 }}>{c.name}</div>
                       <div
                         style={{
                           fontSize: 12,
@@ -635,7 +794,7 @@ export default function CampaignManager() {
                           marginTop: 4,
                         }}
                       >
-                        {campaign.subject}
+                        {c.subject}
                       </div>
                     </td>
 
@@ -646,8 +805,7 @@ export default function CampaignManager() {
                         fontSize: 13,
                       }}
                     >
-                      {audienceLabels[campaign.audience_type] ??
-                        campaign.audience_type}
+                      {audienceLabels[c.audience_type] ?? c.audience_type}
                     </td>
 
                     <td
@@ -663,11 +821,10 @@ export default function CampaignManager() {
                           borderRadius: 999,
                           fontSize: 11,
                           fontWeight: 900,
-                          ...statusCss(campaign.status),
+                          ...statusCss(c.status),
                         }}
                       >
-                        {statusLabels[campaign.status] ??
-                          campaign.status}
+                        {statusLabels[c.status] ?? c.status}
                       </span>
                     </td>
 
@@ -679,7 +836,7 @@ export default function CampaignManager() {
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {fmtDate(campaign.created_at)}
+                      {fmtDate(c.created_at)}
                     </td>
 
                     <td
@@ -689,7 +846,7 @@ export default function CampaignManager() {
                         fontSize: 13,
                       }}
                     >
-                      {(campaign.sent_count ?? 0).toLocaleString()}
+                      {(c.sent_count ?? 0).toLocaleString()}
                     </td>
 
                     <td
@@ -699,7 +856,7 @@ export default function CampaignManager() {
                         fontSize: 13,
                       }}
                     >
-                      {(campaign.delivered_count ?? 0).toLocaleString()}
+                      {(c.delivered_count ?? 0).toLocaleString()}
                     </td>
 
                     <td
@@ -708,24 +865,80 @@ export default function CampaignManager() {
                         borderBottom: "1px solid var(--border)",
                       }}
                     >
-                      {campaign.status === "draft" ? (
-                        <button
-                          type="button"
-                          className="sq-button-secondary"
-                          onClick={() => edit(campaign)}
-                          disabled={saving}
-                        >
-                          Edit Draft
-                        </button>
-                      ) : (
-                        <span
+                      {c.status === "draft" ? (
+                        <div
                           style={{
-                            fontSize: 12,
-                            color: "var(--muted)",
+                            display: "flex",
+                            gap: 7,
+                            flexWrap: "wrap",
                           }}
                         >
-                          Read-only
-                        </span>
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => openMonitor(c)}
+                            disabled={monitorLoading}
+                          >
+                            Monitor
+                          </button>
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => openAudiencePreview(c)}
+                            disabled={saving || testSending || previewLoading}
+                          >
+                            Preview Audience
+                          </button>
+
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => runCampaignAction(c, "initialize")}
+                            disabled={saving || testSending || previewLoading || campaignActionId !== null}
+                          >
+                            {campaignActionId === c.id ? "Preparing…" : "Prepare Campaign"}
+                          </button>
+
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => edit(c)}
+                            disabled={saving || testSending}
+                          >
+                            Edit Draft
+                          </button>
+
+                          <button
+                            type="button"
+                            className="sq-button-primary"
+                            onClick={() => openTestEmail(c)}
+                            disabled={saving || testSending}
+                          >
+                            Test Email
+                          </button>
+                        </div>
+                      ) : c.status === "sending" ? (
+                        <div style={{ display: "flex", gap: 7, flexWrap: "wrap", alignItems: "center" }}>
+                          <span style={{ fontSize: 12, color: "var(--muted)" }}>Sending · batch size 10</span>
+                          <button type="button" className="sq-button-secondary" onClick={() => openMonitor(c)} disabled={monitorLoading}>
+                            Monitor
+                          </button>
+                          <button
+                            type="button"
+                            className="sq-button-primary"
+                            onClick={() => runCampaignAction(c, "process")}
+                            disabled={campaignActionId !== null || saving || testSending}
+                          >
+                            {campaignActionId === c.id ? "Processing…" : "Send Next Batch (10)"}
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
+                          <button type="button" className="sq-button-secondary" onClick={() => openMonitor(c)} disabled={monitorLoading}>
+                            Monitor
+                          </button>
+                          <span style={{ fontSize: 12, color: "var(--muted)" }}>Read-only</span>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -736,7 +949,360 @@ export default function CampaignManager() {
         )}
       </div>
 
-      {/* Campaign Editor Modal */}
+      {(campaignActionError || campaignActionMessage) && (
+        <div
+          role={campaignActionError ? "alert" : "status"}
+          style={{ margin: "0 0 16px", padding: 12, borderRadius: 10, border: campaignActionError ? "1px solid #dc2626" : "1px solid var(--border)", color: campaignActionError ? "#dc2626" : "var(--foreground)", background: campaignActionError ? "rgba(220,38,38,.06)" : "var(--primary-light)" }}
+        >
+          {campaignActionError || campaignActionMessage}
+          <button type="button" className="sq-button-secondary" style={{ marginLeft: 10 }} onClick={() => { setCampaignActionError(""); setCampaignActionMessage(""); }}>Dismiss</button>
+        </div>
+      )}
+
+
+      {/* Campaign Monitoring Modal — read-only */}
+      {monitorCampaign && (
+        <div role="dialog" aria-modal="true" aria-labelledby="campaign-monitor-title" style={{ position: "fixed", inset: 0, zIndex: 1250, background: "rgba(0,0,0,.68)", display: "flex", justifyContent: "center", alignItems: "center", padding: 12 }}>
+          <div style={{ width: "min(1000px,100%)", maxHeight: "94vh", overflowY: "auto", background: "var(--background)", color: "var(--foreground)", border: "1px solid var(--border)", borderRadius: 16, padding: 22, boxShadow: "0 24px 70px rgba(0,0,0,.28)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", flexWrap: "wrap", marginBottom: 16 }}>
+              <div>
+                <h2 id="campaign-monitor-title" style={{ margin: 0, fontSize: 21, fontWeight: 900 }}>Campaign Monitoring</h2>
+                <p className="sq-subtitle" style={{ margin: "6px 0 0" }}>Read-only status view. This panel never sends or retries emails.</p>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" className="sq-button-secondary" onClick={refreshMonitor} disabled={monitorLoading}>{monitorLoading ? "Refreshing…" : "Refresh"}</button>
+                <button type="button" className="sq-button-secondary" onClick={closeMonitor} disabled={monitorLoading}>Close</button>
+              </div>
+            </div>
+
+            <div style={{ borderRadius: 10, padding: 14, background: "var(--primary-light)", marginBottom: 16 }}>
+              <div style={{ fontWeight: 900 }}>{monitorCampaign.name}</div>
+              <div style={{ fontSize: 13, marginTop: 4 }}>Subject: {monitorCampaign.subject}</div>
+              <div style={{ fontSize: 12, marginTop: 8, color: "var(--muted)" }}>Campaign status: <strong>{monitorData?.campaign?.status ?? monitorCampaign.status}</strong> · Snapshot: <strong>{monitorData?.campaign?.recipient_snapshot_status ?? monitorCampaign.recipient_snapshot_status ?? "unknown"}</strong></div>
+            </div>
+
+            {monitorLoading ? (
+              <div style={{ padding: 30, textAlign: "center", color: "var(--muted)" }}>Loading monitoring data…</div>
+            ) : monitorError ? (
+              <div role="alert" style={{ padding: 14, borderRadius: 10, border: "1px solid #dc2626", color: "#dc2626", background: "rgba(220,38,38,.06)" }}>{monitorError}</div>
+            ) : monitorData?.counts ? (() => {
+              const counts = monitorData.counts ?? {};
+              const pending = Number(counts.pending ?? 0);
+              const processing = Number(counts.processing ?? 0);
+              const acceptedOrEngaged = Number(counts.sent ?? 0) + Number(counts.delivered ?? 0) + Number(counts.opened ?? 0) + Number(counts.clicked ?? 0);
+              const failed = Number(counts.failed ?? 0) + Number(counts.bounced ?? 0) + Number(counts.complained ?? 0);
+              const skipped = Number(counts.skipped ?? 0);
+              const total = Number(monitorData.total_from_statuses ?? 0);
+              const terminal = acceptedOrEngaged + failed + skipped;
+              const percent = total > 0 ? Math.min(100, Math.round((terminal / total) * 100)) : 0;
+              const statItems = [
+                { label: "Recipients", value: total },
+                { label: "Sent / Engaged", value: acceptedOrEngaged },
+                { label: "Pending", value: pending },
+                { label: "Processing", value: processing },
+                { label: "Failed / Bounced", value: failed },
+                { label: "Skipped", value: skipped },
+              ];
+              return (
+                <>
+                  <div style={{ border: "1px solid var(--border)", borderRadius: 12, padding: 16, marginBottom: 16 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+                      <strong>Recipient progress</strong><strong>{percent}%</strong>
+                    </div>
+                    <div style={{ height: 12, background: "var(--primary-light)", borderRadius: 999, overflow: "hidden" }}>
+                      <div style={{ height: "100%", width: `${percent}%`, background: "#16a34a", transition: "width .2s ease" }} />
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>{terminal.toLocaleString()} of {total.toLocaleString()} recipients in a terminal state</div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 9, marginBottom: 18 }}>
+                    {statItems.map((stat) => (
+                      <div key={stat.label} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 13 }}>
+                        <div style={{ fontSize: 11, color: "var(--muted)", fontWeight: 800 }}>{stat.label}</div>
+                        <div style={{ fontSize: 23, fontWeight: 900, marginTop: 5 }}>{stat.value.toLocaleString()}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(115px,1fr))", gap: 8, marginBottom: 18 }}>
+                    {(["sent", "delivered", "opened", "clicked", "bounced", "complained", "failed", "pending", "processing", "skipped"] as const).map((status) => (
+                      <div key={status} style={{ border: "1px solid var(--border)", borderRadius: 9, padding: 11 }}>
+                        <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "capitalize", fontWeight: 800 }}>{status}</div>
+                        <div style={{ fontSize: 19, fontWeight: 900, marginTop: 4 }}>{Number(counts[status] ?? 0).toLocaleString()}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <h3 style={{ margin: "0 0 10px", fontSize: 15, fontWeight: 900 }}>Recent Recipient Activity (latest 50)</h3>
+                  {(monitorData.recent_recipients ?? []).length === 0 ? (
+                    <div style={{ padding: 20, textAlign: "center", border: "1px dashed var(--border)", borderRadius: 10, color: "var(--muted)" }}>No recipient records found yet.</div>
+                  ) : (
+                    <div style={{ overflowX: "auto", border: "1px solid var(--border)", borderRadius: 10 }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
+                        <thead><tr>{["Recipient", "Status", "Attempts", "Last Error", "Updated"].map((h) => <th key={h} style={{ textAlign: "left", padding: "10px 9px", fontSize: 11, textTransform: "uppercase", color: "var(--muted)", borderBottom: "1px solid var(--border)" }}>{h}</th>)}</tr></thead>
+                        <tbody>
+                          {(monitorData.recent_recipients ?? []).map((recipient) => (
+                            <tr key={recipient.id}>
+                              <td style={{ padding: "10px 9px", borderBottom: "1px solid var(--border)" }}>
+                                <div style={{ fontWeight: 800, fontSize: 13 }}>{recipient.recipient_name || "Recipient"}</div>
+                                <div style={{ fontSize: 12, color: "var(--muted)" }}>{recipient.email}</div>
+                              </td>
+                              <td style={{ padding: "10px 9px", borderBottom: "1px solid var(--border)" }}><span style={{ display: "inline-block", padding: "4px 8px", borderRadius: 999, fontSize: 11, fontWeight: 900, background: "var(--primary-light)", textTransform: "capitalize" }}>{recipient.status}</span></td>
+                              <td style={{ padding: "10px 9px", borderBottom: "1px solid var(--border)" }}>{Number(recipient.attempts ?? 0)}</td>
+                              <td style={{ padding: "10px 9px", borderBottom: "1px solid var(--border)", fontSize: 12, color: recipient.last_error ? "#dc2626" : "var(--muted)", maxWidth: 260, whiteSpace: "normal" }}>{recipient.last_error || "—"}</td>
+                              <td style={{ padding: "10px 9px", borderBottom: "1px solid var(--border)", fontSize: 12, whiteSpace: "nowrap" }}>{fmtDate(recipient.updated_at)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <div style={{ marginTop: 14, fontSize: 11, color: "var(--muted)" }}>Last refreshed: {fmtDate(monitorData.generated_at)}. Monitoring is read-only.</div>
+                </>
+              );
+            })() : null}
+          </div>
+        </div>
+      )}
+
+
+      {/* Audience Preview Modal */}
+      {previewCampaign && (
+        <div role="dialog" aria-modal="true" aria-labelledby="campaign-audience-preview-title" style={{ position: "fixed", inset: 0, zIndex: 1200, background: "rgba(0,0,0,.65)", display: "flex", justifyContent: "center", alignItems: "center", padding: 16 }}>
+          <div style={{ width: "min(620px,100%)", maxHeight: "90vh", overflowY: "auto", background: "var(--background)", color: "var(--foreground)", border: "1px solid var(--border)", borderRadius: 16, padding: 24, boxShadow: "0 24px 70px rgba(0,0,0,.28)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", marginBottom: 18 }}>
+              <div>
+                <h2 id="campaign-audience-preview-title" style={{ margin: 0, fontSize: 21, fontWeight: 900 }}>Audience Preview</h2>
+                <p className="sq-subtitle" style={{ margin: "6px 0 0" }}>Review eligible recipients before sending.</p>
+              </div>
+              <button type="button" className="sq-button-secondary" onClick={closeAudiencePreview} disabled={previewLoading}>Close</button>
+            </div>
+            <div style={{ padding: 14, borderRadius: 10, background: "var(--primary-light)", marginBottom: 16 }}>
+              <div style={{ fontWeight: 800 }}>{previewCampaign.name}</div>
+              <div style={{ fontSize: 13, marginTop: 5 }}>Subject: {previewCampaign.subject}</div>
+            </div>
+            {previewLoading ? (
+              <div style={{ padding: 24, textAlign: "center", color: "var(--muted)" }}>Calculating eligible recipients…</div>
+            ) : previewError ? (
+              <div role="alert" style={{ padding: 14, borderRadius: 10, border: "1px solid #dc2626", color: "#dc2626", background: "rgba(220,38,38,.06)" }}>{previewError}</div>
+            ) : previewData?.preview ? (
+              <>
+                <div style={{ border: "1px solid var(--border)", borderRadius: 12, padding: 18, marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "var(--muted)" }}>ELIGIBLE RECIPIENTS</div>
+                  <div style={{ fontSize: 36, fontWeight: 900, marginTop: 6 }}>{previewData.preview.total_recipients.toLocaleString()}</div>
+                </div>
+                <h3 style={{ margin: "0 0 10px", fontSize: 15, fontWeight: 900 }}>Audience Breakdown</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 8, marginBottom: 18 }}>
+                  {Object.entries(previewData.preview.breakdown ?? {}).map(([key, value]) => (
+                    <div key={key} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12 }}>
+                      <div style={{ fontSize: 11, color: "var(--muted)", fontWeight: 800, textTransform: "capitalize" }}>{key}</div>
+                      <div style={{ fontSize: 21, fontWeight: 900, marginTop: 4 }}>{Number(value).toLocaleString()}</div>
+                    </div>
+                  ))}
+                </div>
+                <h3 style={{ margin: "0 0 10px", fontSize: 15, fontWeight: 900 }}>Exclusions</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 8, marginBottom: 16 }}>
+                  {Object.entries(previewData.preview.excluded ?? {}).map(([key, value]) => (
+                    <div key={key} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12 }}>
+                      <div style={{ fontSize: 11, color: "var(--muted)", fontWeight: 800 }}>{key.replace(/([A-Z])/g, " $1")}</div>
+                      <div style={{ fontSize: 21, fontWeight: 900, marginTop: 4 }}>{Number(value).toLocaleString()}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ padding: 12, borderRadius: 9, border: "1px solid #16a34a", background: "rgba(22,163,74,.07)", color: "#15803d", fontSize: 13, fontWeight: 700 }}>Preview only — no emails have been sent.</div>
+              </>
+            ) : null}
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 20 }}>
+              <button type="button" className="sq-button-secondary" onClick={closeAudiencePreview} disabled={previewLoading}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+
+      {/* Test Email Modal */}
+      {testCampaign && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="test-email-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1100,
+            background: "rgba(0,0,0,.65)",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              width: "min(500px,100%)",
+              background: "var(--background)",
+              color: "var(--foreground)",
+              border: "1px solid var(--border)",
+              borderRadius: 16,
+              padding: 24,
+              boxShadow: "0 24px 70px rgba(0,0,0,.28)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: 12,
+                alignItems: "flex-start",
+                marginBottom: 18,
+              }}
+            >
+              <div>
+                <h2
+                  id="test-email-title"
+                  style={{
+                    margin: 0,
+                    fontSize: 21,
+                    fontWeight: 900,
+                  }}
+                >
+                  Send Test Email
+                </h2>
+
+                <p
+                  className="sq-subtitle"
+                  style={{ margin: "6px 0 0" }}
+                >
+                  Test your campaign before sending it to your audience.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className="sq-button-secondary"
+                onClick={closeTestEmail}
+                disabled={testSending}
+              >
+                Close
+              </button>
+            </div>
+
+            <div
+              style={{
+                padding: 13,
+                borderRadius: 10,
+                background: "var(--primary-light)",
+                marginBottom: 16,
+              }}
+            >
+              <div style={{ fontWeight: 800 }}>{testCampaign.name}</div>
+              <div style={{ fontSize: 13, marginTop: 5 }}>
+                Subject: [TEST] {testCampaign.subject}
+              </div>
+            </div>
+
+            <form onSubmit={sendTestEmail}>
+              <label
+                style={{
+                  display: "block",
+                  fontSize: 13,
+                  fontWeight: 800,
+                }}
+              >
+                Test Recipient Email Address
+
+                <input
+                  style={field}
+                  type="email"
+                  value={testRecipient}
+                  onChange={(e) => {
+                    setTestRecipient(e.target.value);
+                    setTestError("");
+                    setTestMessage("");
+                  }}
+                  placeholder="Enter the email address to test"
+                  autoComplete="email"
+                  required
+                  disabled={testSending}
+                />
+              </label>
+
+              <p
+                style={{
+                  fontSize: 12,
+                  color: "var(--muted)",
+                  lineHeight: 1.6,
+                  marginTop: 10,
+                }}
+              >
+                Only this email address will receive the test. Your selected
+                campaign audience will not be contacted.
+              </p>
+
+              {testError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: 12,
+                    marginTop: 14,
+                    borderRadius: 9,
+                    border: "1px solid #dc2626",
+                    background: "rgba(220,38,38,.07)",
+                    color: "#dc2626",
+                    fontSize: 13,
+                  }}
+                >
+                  {testError}
+                </div>
+              )}
+
+              {testMessage && (
+                <div
+                  role="status"
+                  style={{
+                    padding: 12,
+                    marginTop: 14,
+                    borderRadius: 9,
+                    border: "1px solid #16a34a",
+                    background: "rgba(22,163,74,.07)",
+                    color: "#15803d",
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  {testMessage}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  marginTop: 20,
+                }}
+              >
+                <button
+                  type="button"
+                  className="sq-button-secondary"
+                  onClick={closeTestEmail}
+                  disabled={testSending}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  className="sq-button-primary"
+                  disabled={testSending || !testRecipient.trim()}
+                >
+                  {testSending ? "Sending Test Email…" : "Send Test Email"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Campaign Draft Editor */}
       {editor && (
         <div
           role="dialog"
@@ -784,16 +1350,11 @@ export default function CampaignManager() {
                     fontWeight: 900,
                   }}
                 >
-                  {editId
-                    ? "Edit Campaign Draft"
-                    : "Create Campaign Draft"}
+                  {editId ? "Edit Campaign Draft" : "Create Campaign Draft"}
                 </h2>
 
-                <p
-                  className="sq-subtitle"
-                  style={{ margin: "6px 0 0" }}
-                >
-                  Drafts only. This form cannot send email.
+                <p className="sq-subtitle" style={{ margin: "6px 0 0" }}>
+                  Draft creation and editing only.
                 </p>
               </div>
 
@@ -811,93 +1372,72 @@ export default function CampaignManager() {
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns:
-                    "repeat(auto-fit,minmax(240px,1fr))",
+                  gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))",
                   gap: 14,
                 }}
               >
-                <label
-                  style={{ fontSize: 12, fontWeight: 800 }}
-                >
+                <label style={{ fontSize: 12, fontWeight: 800 }}>
                   Campaign Name *
                   <input
                     style={field}
                     value={form.name}
-                    onChange={(event) =>
-                      updateField("name", event.target.value)
-                    }
+                    onChange={(e) => updateField("name", e.target.value)}
                     maxLength={150}
                     required
                     placeholder="e.g. Monthly update"
                   />
                 </label>
 
-                <label
-                  style={{ fontSize: 12, fontWeight: 800 }}
-                >
+                <label style={{ fontSize: 12, fontWeight: 800 }}>
                   Email Subject *
                   <input
                     style={field}
                     value={form.subject}
-                    onChange={(event) =>
-                      updateField("subject", event.target.value)
-                    }
+                    onChange={(e) => updateField("subject", e.target.value)}
                     maxLength={250}
                     required
                     placeholder="Subject line"
                   />
                 </label>
 
-                <label
-                  style={{ fontSize: 12, fontWeight: 800 }}
-                >
+                <label style={{ fontSize: 12, fontWeight: 800 }}>
                   Preview Text
                   <input
                     style={field}
                     value={form.preview_text}
-                    onChange={(event) =>
-                      updateField("preview_text", event.target.value)
-                    }
+                    onChange={(e) => updateField("preview_text", e.target.value)}
                     placeholder="Inbox preview text"
                   />
                 </label>
 
-                <label
-                  style={{ fontSize: 12, fontWeight: 800 }}
-                >
+                <label style={{ fontSize: 12, fontWeight: 800 }}>
                   Reply-To Email
                   <input
                     style={field}
                     type="email"
                     value={form.reply_to}
-                    onChange={(event) =>
-                      updateField("reply_to", event.target.value)
-                    }
+                    onChange={(e) => updateField("reply_to", e.target.value)}
                     placeholder="reply@example.com"
                   />
                 </label>
 
-                <label
-                  style={{ fontSize: 12, fontWeight: 800 }}
-                >
+                <label style={{ fontSize: 12, fontWeight: 800 }}>
                   Audience
                   <select
                     style={field}
                     value={form.audience_type}
-                    onChange={(event) =>
+                    onChange={(e) =>
                       updateField(
                         "audience_type",
-                        event.target.value as CampaignAudience
+                        e.target.value as CampaignAudience
                       )
                     }
                   >
-                    {Object.entries(audienceLabels).map(
-                      ([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      )
-                    )}
+                    {Object.entries(audienceLabels).map(([v, label]) => (
+                      <option key={v} value={v}>
+                        {label}
+                      </option>
+                    ))}
                   </select>
                 </label>
               </div>
@@ -920,11 +1460,9 @@ export default function CampaignManager() {
                     lineHeight: 1.5,
                   }}
                   value={form.html_content}
-                  onChange={(event) =>
-                    updateField("html_content", event.target.value)
-                  }
+                  onChange={(e) => updateField("html_content", e.target.value)}
                   required
-                  placeholder="Paste or write your HTML email body here..."
+                  placeholder="Paste or write your HTML email body here…"
                 />
               </label>
 
@@ -944,10 +1482,8 @@ export default function CampaignManager() {
                     resize: "vertical",
                   }}
                   value={form.text_content}
-                  onChange={(event) =>
-                    updateField("text_content", event.target.value)
-                  }
-                  placeholder="Text-only email version..."
+                  onChange={(e) => updateField("text_content", e.target.value)}
+                  placeholder="Text-only email version…"
                 />
               </label>
 
@@ -975,10 +1511,10 @@ export default function CampaignManager() {
                   disabled={saving}
                 >
                   {saving
-                    ? "Saving..."
+                    ? "Saving…"
                     : editId
-                      ? "Save Draft Changes"
-                      : "Create Draft"}
+                    ? "Save Draft Changes"
+                    : "Create Draft"}
                 </button>
               </div>
             </form>
