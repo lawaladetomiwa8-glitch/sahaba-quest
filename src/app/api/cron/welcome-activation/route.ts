@@ -1,6 +1,8 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseServer } from "@/lib/supabase-server";
 import { sendEmail } from "@/lib/resend";
+import { createUnsubscribeLink } from "@/lib/email-unsubscribe";
 
 export const runtime = "nodejs";
 
@@ -53,11 +55,21 @@ function getDisplayName(user: AuthUser): string {
   return "there";
 }
 
-function buildEmail(step: AutomationStep, displayName: string) {
+async function buildEmail(
+  step: AutomationStep,
+  displayName: string,
+  userId: string
+) {
   const safeName = escapeHtml(displayName);
 
-  const dashboardUrl =
-    `${process.env.NEXT_PUBLIC_APP_URL || "https://www.sahabaquest.com.ng"}/dashboard`;
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    "https://www.sahabaquest.com.ng"
+  ).replace(/\/+$/, "");
+
+  const dashboardUrl = `${baseUrl}/dashboard`;
+
+  const unsubscribeUrl = await createUnsubscribeLink(userId);
 
   const content = {
     welcome: {
@@ -121,7 +133,17 @@ function buildEmail(step: AutomationStep, displayName: string) {
     </div>
 
     <div style="padding:20px;border-top:1px solid #e5e7eb;text-align:center;font-size:12px;color:#9ca3af;">
-      © ${new Date().getFullYear()} Sahaba Quest. All rights reserved.
+      <p>&copy; ${new Date().getFullYear()} Sahaba Quest. All rights reserved.</p>
+
+      <p style="margin-top:12px;">
+        You're receiving this email because you created an account on Sahaba Quest.
+      </p>
+
+      <p style="margin-top:12px;">
+        <a href="${unsubscribeUrl}" style="color:#0f766e;text-decoration:underline;">
+          Unsubscribe from automated emails
+        </a>
+      </p>
     </div>
   </div>
 </body>
@@ -135,7 +157,12 @@ ${content.message}
 
 ${content.button}: ${dashboardUrl}
 
-Sahaba Quest — Learn. Play. Remember.`;
+May your learning increase your love, understanding and appreciation of the companions of the Messenger of Allah ﷺ.
+
+Sahaba Quest — Learn. Play. Remember.
+
+Unsubscribe from automated emails:
+${unsubscribeUrl}`;
 
   return {
     subject: content.subject,
@@ -237,6 +264,23 @@ async function hasGenuineActivity(userId: string): Promise<boolean> {
   return (data?.length || 0) > 0;
 }
 
+async function isEmailSuppressed(email: string): Promise<boolean> {
+  const normalizedEmail = email.trim().toLowerCase();
+
+  const { data, error } = await supabaseServer
+    .from("email_suppressions")
+    .select("id")
+    .eq("email", normalizedEmail)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Suppression lookup failed:", error);
+    throw new Error("Unable to verify email suppression status.");
+  }
+
+  return Boolean(data);
+}
+
 async function getAutomationStatuses(
   userId: string
 ): Promise<Record<AutomationStep, string>> {
@@ -323,6 +367,27 @@ async function cancelRemainingActivationEmails(userId: string) {
   if (error) throw error;
 }
 
+async function cancelForUnsubscribe(userId: string) {
+  const { error } = await supabaseServer
+    .from("email_automation_logs")
+    .update({
+      status: "skipped",
+      claimed_at: null,
+      last_error: "Cancelled because the recipient unsubscribed.",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("user_id", userId)
+    .eq("automation_key", AUTOMATION_KEY)
+    .in("step_key", [
+      "welcome",
+      "activation_24h",
+      "reengagement_72h",
+    ])
+    .in("status", ["pending", "processing"]);
+
+  if (error) throw error;
+}
+
 async function processClaimedEmail(item: ClaimedEmail) {
   const { data, error } =
     await supabaseServer.auth.admin.getUserById(item.user_id);
@@ -336,8 +401,21 @@ async function processClaimedEmail(item: ClaimedEmail) {
   }
 
   const user = data.user as AuthUser;
+  const normalizedEmail = user.email!.trim().toLowerCase();
 
-  // Genuine activity stops the entire activation sequence.
+  // 1. Suppression check before any email processing.
+  const suppressed = await isEmailSuppressed(normalizedEmail);
+
+  if (suppressed) {
+    await cancelForUnsubscribe(item.user_id);
+    await markSkipped(
+      item.id,
+      "Skipped because the recipient is on the email suppression list."
+    );
+    return "skipped";
+  }
+
+  // 2. Genuine activity stops the activation sequence.
   if (
     item.step_key === "activation_24h" ||
     item.step_key === "reengagement_72h"
@@ -350,7 +428,7 @@ async function processClaimedEmail(item: ClaimedEmail) {
     }
   }
 
-  // Enforce the sequence.
+  // 3. Enforce the sequence.
   const statuses = await getAutomationStatuses(item.user_id);
 
   if (
@@ -369,13 +447,29 @@ async function processClaimedEmail(item: ClaimedEmail) {
     return "deferred";
   }
 
-  const email = buildEmail(
+  // 4. Generate email, including a secure unsubscribe link.
+  const email = await buildEmail(
     item.step_key,
-    getDisplayName(user)
+    getDisplayName(user),
+    user.id
   );
 
+  // 5. Recheck suppression immediately before sending.
+  const suppressedImmediatelyBeforeSend =
+    await isEmailSuppressed(normalizedEmail);
+
+  if (suppressedImmediatelyBeforeSend) {
+    await cancelForUnsubscribe(item.user_id);
+    await markSkipped(
+      item.id,
+      "Skipped because the recipient unsubscribed before sending."
+    );
+    return "skipped";
+  }
+
+  // 6. Send.
   const result = await sendEmail({
-    to: user.email!,
+    to: normalizedEmail,
     subject: email.subject,
     html: email.html,
     text: email.text,
@@ -389,6 +483,7 @@ async function processClaimedEmail(item: ClaimedEmail) {
     return "failed";
   }
 
+  // 7. Record successful delivery.
   await updateLog(item.id, {
     status: "sent",
     sent_at: new Date().toISOString(),
