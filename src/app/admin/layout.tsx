@@ -113,6 +113,15 @@ export default function AdminLayout({
       label: "Sahabah Articles",
       icon: "📚",
     },
+    ...(admin.role === "super_admin"
+      ? [
+          {
+            href: "/admin/email-center",
+            label: "Email Center",
+            icon: "✉️",
+          },
+        ]
+      : []),
   ];
 
   return (
