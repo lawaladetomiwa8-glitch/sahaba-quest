@@ -4,7 +4,14 @@ import { supabaseServer } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
 
-const allowedAudiences = ["all", "individual", "family", "school", "custom"];
+const allowedAudiences = [
+  "all",
+  "free",
+  "individual",
+  "family",
+  "school",
+  "custom",
+];
 
 type RouteContext = {
   params: Promise<{ id: string }>;

@@ -14,6 +14,8 @@ type RouteContext = {
 
 const BATCH_SIZE = 10;
 const INSERT_BATCH_SIZE = 500;
+const HIGH_VOLUME_CONFIRMATION_THRESHOLD = 100;
+const MAX_CAMPAIGN_RECIPIENTS = 1000;
 
 const SUPPORTED_AUDIENCES = [
   "all",
@@ -138,6 +140,16 @@ async function initializeCampaign(
         attempts: 0,
       })
     );
+
+    // ZERO-RECIPIENT SAFETY GUARD:
+    // Never prepare an empty campaign for sending. Throwing here invokes
+    // the fail-closed handler below, which cancels the campaign and marks
+    // the recipient snapshot as failed.
+    if (recipientRows.length === 0 || audience.total <= 0) {
+      throw new Error(
+        "Campaign initialization blocked: no eligible recipients were found. The campaign was cancelled and no emails were sent."
+      );
+    }
 
     // Insert snapshot in manageable chunks.
     for (
@@ -290,9 +302,33 @@ async function processCampaignBatch(
 
   let batchSent = 0;
   let batchFailed = 0;
+  let batchUncertain = 0;
 
   // Send sequentially for controlled initial throughput.
-  for (const recipient of recipients) {
+  for (let recipientIndex = 0; recipientIndex < recipients.length; recipientIndex++) {
+    const recipient = recipients[recipientIndex];
+
+    // Before starting another recipient, respect an administrative pause.
+    // A send already in-flight cannot be recalled, but subsequent sends stop.
+    const { data: campaignState, error: campaignStateError } = await supabaseServer
+      .from("email_campaigns")
+      .select("status")
+      .eq("id", campaignId)
+      .maybeSingle();
+
+    if (campaignStateError || campaignState?.status !== "sending") {
+      if (campaignStateError) console.error("Campaign status check failed before recipient send:", campaignStateError);
+      for (const remaining of recipients.slice(recipientIndex)) {
+        const { error: releaseError } = await supabaseServer
+          .from("email_campaign_recipients")
+          .update({ status: "pending", updated_at: new Date().toISOString() })
+          .eq("id", remaining.id)
+          .eq("status", "processing");
+        if (releaseError) console.error("Recipient release after pause failed:", releaseError);
+      }
+      break;
+    }
+
     const result = await sendEmail({
       to: recipient.email,
       subject: campaignContent.subject,
@@ -327,6 +363,43 @@ async function processCampaignBatch(
       } else {
         batchSent++;
       }
+    } else if (result.outcome === "uncertain" || result.uncertain) {
+      const { error: updateError } =
+        await supabaseServer
+          .from("email_campaign_recipients")
+          .update({
+            status: "uncertain",
+            last_error:
+              result.error || "Email delivery outcome is uncertain. Manual review required before retry.",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", recipient.id)
+          .eq("status", "processing");
+
+      if (updateError) {
+        console.error("Recipient uncertain-status update error:", updateError);
+      }
+
+      batchUncertain++;
+
+      // Stop this batch immediately. Return recipients not yet attempted
+      // from processing to pending so they can resume after manual review.
+      for (const remainingRecipient of recipients.slice(recipientIndex + 1)) {
+        const { error: releaseError } = await supabaseServer
+          .from("email_campaign_recipients")
+          .update({
+            status: "pending",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", remainingRecipient.id)
+          .eq("status", "processing");
+
+        if (releaseError) {
+          console.error("Unattempted recipient release error:", releaseError);
+        }
+      }
+
+      break;
     } else {
       const { error: updateError } =
         await supabaseServer
@@ -366,6 +439,51 @@ async function processCampaignBatch(
 
   const rows = statusRows ?? [];
 
+  // Defensive zero-recipient guard for legacy, corrupted, or manually altered
+  // campaigns. An empty recipient table must never be interpreted as a completed
+  // campaign and must never result in status "sent".
+  if (rows.length === 0) {
+    const now = new Date().toISOString();
+
+    const { error: zeroRecipientUpdateError } =
+      await supabaseServer
+        .from("email_campaigns")
+        .update({
+          status: "cancelled",
+          recipient_snapshot_status: "failed",
+          completed_at: now,
+          updated_at: now,
+          updated_by: adminUserId,
+        })
+        .eq("id", campaignId)
+        .eq("status", "sending");
+
+    if (zeroRecipientUpdateError) {
+      console.error(
+        "Zero-recipient campaign cancellation error:",
+        zeroRecipientUpdateError
+      );
+    }
+
+    await supabaseServer
+      .from("email_audit_logs")
+      .insert({
+        admin_user_id: adminUserId,
+        action: "campaign_zero_recipient_blocked",
+        entity_type: "email_campaign",
+        entity_id: campaignId,
+        details: {
+          reason: "Recipient table contained zero rows during batch processing.",
+          campaign_cancelled: !zeroRecipientUpdateError,
+        },
+      });
+
+    throw new Error(
+      "Campaign sending blocked: this campaign has zero recipients. It was cancelled and no emails were sent."
+    );
+  }
+
+
   const sentCount = rows.filter((row) =>
     ["sent", "delivered", "opened", "clicked"].includes(
       row.status
@@ -386,13 +504,18 @@ async function processCampaignBatch(
     (row) => row.status === "processing"
   ).length;
 
+  const uncertainCount = rows.filter(
+    (row) => row.status === "uncertain"
+  ).length;
+
   const skippedRecipientCount = rows.filter(
     (row) => row.status === "skipped"
   ).length;
 
   const isComplete =
     pendingCount === 0 &&
-    processingCount === 0;
+    processingCount === 0 &&
+    uncertainCount === 0;
 
   const campaignUpdate: Record<string, unknown> = {
     sent_count: sentCount,
@@ -401,8 +524,15 @@ async function processCampaignBatch(
     updated_by: adminUserId,
   };
 
-  // Use the existing campaign status "sent" for completed campaigns.
-  // Failed recipients are tracked separately by failed_count.
+  // Pause the campaign when delivery outcome is uncertain. Manual review
+  // is required before any uncertain recipient can be retried.
+  if (uncertainCount > 0 || batchUncertain > 0) {
+    campaignUpdate.status = "paused";
+    campaignUpdate.completed_at = null;
+  }
+
+  // Use the existing campaign status "sent" only when every recipient
+  // has a terminal, confirmed outcome and none remain uncertain.
   if (isComplete) {
     campaignUpdate.status = "sent";
     campaignUpdate.completed_at =
@@ -440,6 +570,8 @@ async function processCampaignBatch(
           batch_size: recipients.length,
           batch_sent: batchSent,
           batch_failed: batchFailed,
+          batch_uncertain: batchUncertain,
+          total_uncertain: uncertainCount,
           total_sent: sentCount,
           total_failed: failedCount,
           pending: pendingCount,
@@ -460,11 +592,15 @@ async function processCampaignBatch(
     batchProcessed: recipients.length,
     batchSent,
     batchFailed,
+    batchUncertain,
+    totalUncertain: uncertainCount,
     totalSent: sentCount,
     totalFailed: failedCount,
     pending: pendingCount,
     processing: processingCount,
     skipped: skippedRecipientCount,
+    uncertain: uncertainCount,
+    pausedForUncertain: uncertainCount > 0 || batchUncertain > 0,
     completed: isComplete,
   };
 }
@@ -510,7 +646,10 @@ export async function POST(
 
     if (
       mode !== "initialize" &&
-      mode !== "process"
+      mode !== "process" &&
+      mode !== "pause" &&
+      mode !== "resume" &&
+      mode !== "recover"
     ) {
       return jsonError(
         "Invalid mode. Use initialize or process.",
@@ -533,6 +672,117 @@ export async function POST(
       );
     }
 
+    // Pause/resume campaign controls.
+    if (mode === "pause") {
+      if (campaign.status !== "sending") return jsonError("Only a sending campaign can be paused.", 409);
+      const { data: paused, error: pauseError } = await supabaseServer
+        .from("email_campaigns")
+        .update({ status: "paused", completed_at: null, updated_at: new Date().toISOString(), updated_by: auth.userId })
+        .eq("id", campaignId)
+        .eq("status", "sending")
+        .select("id")
+        .maybeSingle();
+      if (pauseError || !paused) return jsonError("Pause failed or campaign state changed. Refresh and try again.", 409);
+      await supabaseServer.from("email_audit_logs").insert({
+        admin_user_id: auth.userId, action: "campaign_paused_by_admin", entity_type: "email_campaign", entity_id: campaignId,
+        details: { note: "Any email already in-flight may finish; no new recipient should start after pause is observed." },
+      });
+      return NextResponse.json({ success: true, mode: "pause", message: "Campaign paused. An already in-flight email may finish; subsequent recipients will stop." });
+    }
+
+    if (mode === "resume") {
+      if (campaign.status !== "paused") return jsonError("Only a paused campaign can be resumed.", 409);
+      const { count: uncertainCount, error: uncertainError } = await supabaseServer
+        .from("email_campaign_recipients")
+        .select("id", { count: "exact", head: true })
+        .eq("campaign_id", campaignId)
+        .eq("status", "uncertain");
+      if (uncertainError) return jsonError("Unable to check uncertain recipients. Campaign remains paused.", 500);
+      if ((uncertainCount ?? 0) > 0) return jsonError("Cannot resume: uncertain recipient outcomes must be resolved first.", 409);
+
+      const { count: processingCount, error: processingError } = await supabaseServer
+        .from("email_campaign_recipients")
+        .select("id", { count: "exact", head: true })
+        .eq("campaign_id", campaignId)
+        .eq("status", "processing");
+      if (processingError) return jsonError("Unable to check processing recipients. Campaign remains paused.", 500);
+      if ((processingCount ?? 0) > 0) return jsonError("Cannot resume while recipient records are still processing. Wait and refresh.", 409);
+
+      const { data: resumed, error: resumeError } = await supabaseServer
+        .from("email_campaigns")
+        .update({ status: "sending", completed_at: null, updated_at: new Date().toISOString(), updated_by: auth.userId })
+        .eq("id", campaignId)
+        .eq("status", "paused")
+        .select("id")
+        .maybeSingle();
+      if (resumeError || !resumed) return jsonError("Resume failed or campaign state changed. Refresh and try again.", 409);
+      await supabaseServer.from("email_audit_logs").insert({
+        admin_user_id: auth.userId, action: "campaign_resumed_by_admin", entity_type: "email_campaign", entity_id: campaignId,
+        details: { pending_recipients_only: true },
+      });
+      return NextResponse.json({ success: true, mode: "resume", message: "Campaign resumed. Continue with the next batch." });
+    }
+
+
+    // Recovery mode: only recover stale processing records while the campaign is paused.
+    // Stale records are marked uncertain (never pending) because an interrupted send
+    // may already have been accepted by the provider. This avoids duplicate emails.
+    if (mode === "recover") {
+      if (campaign.status !== "paused") {
+        return jsonError("Pause the campaign before recovering an interrupted batch.", 409);
+      }
+
+      const RECOVERY_STALE_MINUTES = 15;
+      const staleBefore = new Date(Date.now() - RECOVERY_STALE_MINUTES * 60 * 1000).toISOString();
+      const { data: staleRecipients, error: staleSelectError } = await supabaseServer
+        .from("email_campaign_recipients")
+        .select("id")
+        .eq("campaign_id", campaignId)
+        .eq("status", "processing")
+        .lt("updated_at", staleBefore);
+
+      if (staleSelectError) {
+        return jsonError("Unable to identify stale processing recipients. Campaign remains paused.", 500);
+      }
+
+      const staleIds = (staleRecipients ?? []).map((recipient) => recipient.id);
+      let recoveredCount = 0;
+      if (staleIds.length > 0) {
+        const { data: recoveredRows, error: recoverError } = await supabaseServer
+          .from("email_campaign_recipients")
+          .update({
+            status: "uncertain",
+            last_error: `Recovery review required: recipient remained processing for more than ${RECOVERY_STALE_MINUTES} minutes. Delivery may already have occurred; do not retry automatically.`,
+            updated_at: new Date().toISOString(),
+          })
+          .in("id", staleIds)
+          .eq("campaign_id", campaignId)
+          .eq("status", "processing")
+          .select("id");
+        if (recoverError) {
+          return jsonError("Recovery update failed. Campaign remains paused; refresh and inspect recipient statuses.", 500);
+        }
+        recoveredCount = recoveredRows?.length ?? 0;
+      }
+
+      await supabaseServer.from("email_audit_logs").insert({
+        admin_user_id: auth.userId,
+        action: "campaign_interrupted_batch_recovery_review",
+        entity_type: "email_campaign",
+        entity_id: campaignId,
+        details: { recovered_to_uncertain: recoveredCount, stale_threshold_minutes: RECOVERY_STALE_MINUTES, auto_retry: false },
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: "recover",
+        recovered_to_uncertain: recoveredCount,
+        message: recoveredCount > 0
+          ? `${recoveredCount} stale processing recipient(s) moved to uncertain for manual review. No emails were resent. Campaign remains paused.`
+          : `No processing recipients older than ${RECOVERY_STALE_MINUTES} minutes were found. Campaign remains paused.`,
+      });
+    }
+
     // Initialization mode.
     if (mode === "initialize") {
       if (campaign.status !== "draft") {
@@ -540,6 +790,23 @@ export async function POST(
           "This campaign is not a draft and cannot be initialized for sending.",
           409
         );
+      }
+
+      // Server-side audience preflight is authoritative. This blocks very large
+      // campaigns and requires explicit recipient-count confirmation for high volume.
+      if (!isSupportedAudience(campaign.audience_type)) {
+        return jsonError("Unsupported audience type. Custom audiences are not yet supported for sending.", 400);
+      }
+      const preflightAudience = await resolveEmailCampaignAudience(campaign.audience_type);
+      const preflightCount = preflightAudience.total;
+      if (!Number.isFinite(preflightCount) || preflightCount <= 0) {
+        return jsonError("Campaign initialization blocked: no eligible recipients were found.", 400);
+      }
+      if (preflightCount > MAX_CAMPAIGN_RECIPIENTS) {
+        return jsonError(`Campaign initialization blocked: ${preflightCount.toLocaleString()} recipients exceeds the hard limit of ${MAX_CAMPAIGN_RECIPIENTS.toLocaleString()}. Split the audience into smaller campaigns.`, 413);
+      }
+      if (preflightCount > HIGH_VOLUME_CONFIRMATION_THRESHOLD && body.confirm_recipient_count !== preflightCount) {
+        return jsonError(`High-volume campaign confirmation required. Preview shows ${preflightCount.toLocaleString()} recipients. Review the audience and confirm the exact recipient count before initializing.`, 409);
       }
 
       const initialization =
@@ -608,6 +875,7 @@ export async function POST(
         processed: result.batchProcessed,
         sent: result.batchSent,
         failed: result.batchFailed,
+        uncertain: result.batchUncertain,
       },
       totals: {
         sent: result.totalSent,
@@ -615,10 +883,13 @@ export async function POST(
         pending: result.pending,
         processing: result.processing,
         skipped: result.skipped,
+        uncertain: result.totalUncertain,
       },
       completed: result.completed,
+      paused_for_uncertain_delivery: result.pausedForUncertain,
       next_batch_available:
         !result.completed &&
+        result.uncertain === 0 &&
         result.pending > 0,
     });
   } catch (error) {

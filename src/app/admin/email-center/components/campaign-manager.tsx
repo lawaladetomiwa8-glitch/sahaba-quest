@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
-type CampaignAudience = "all" | "individual" | "family" | "school" | "custom";
+type CampaignAudience = "all" | "free" | "individual" | "family" | "school" | "custom";
 type CampaignStatus =
   | "draft"
   | "scheduled"
@@ -100,6 +100,7 @@ type ApiResponse = {
 
 const audienceLabels: Record<CampaignAudience, string> = {
   all: "All Accounts",
+  free: "Free Accounts",
   individual: "Individual Plus",
   family: "Family Accounts",
   school: "Schools & Madrasas",
@@ -483,19 +484,57 @@ export default function CampaignManager() {
     setCampaignActionError("");
     setCampaignActionMessage("");
 
-    const promptText = mode === "initialize"
-      ? `Prepare the recipient snapshot for "${campaign.name}". This will freeze the current eligible audience for this campaign but will NOT send any emails. Continue?`
-      : `Send the next batch of up to 10 recipients for "${campaign.name}". Emails may be sent immediately. Continue?`;
-
-    if (!window.confirm(promptText)) return;
+    if (mode === "process") {
+      const confirmed = window.confirm(`SEND NEXT BATCH\n\nCampaign: ${campaign.name}\nMaximum recipients in this action: 10\n\nEmails may be sent immediately. Continue?`);
+      if (!confirmed) return;
+    }
 
     setCampaignActionId(campaign.id);
     try {
       const headers = await authHeaders();
+      let requestBody: Record<string, unknown> = { mode: "process", batch_size: 10 };
+
+      if (mode === "initialize") {
+        // Fetch a fresh audience preview before the final initialization confirmation.
+        const previewRes = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/preview`, {
+          headers,
+          cache: "no-store",
+        });
+        const previewJson: CampaignPreviewResponse = await previewRes.json();
+        if (!previewRes.ok || previewJson.success === false || !previewJson.preview) {
+          throw new Error(previewJson.error || "Could not verify the campaign recipient count. Initialization is blocked.");
+        }
+
+        const recipientCount = previewJson.preview.total_recipients;
+        if (!Number.isFinite(recipientCount) || recipientCount <= 0) {
+          throw new Error("Campaign initialization blocked: the preview returned no eligible recipients.");
+        }
+        if (recipientCount > 1000) {
+          throw new Error(`Campaign initialization blocked: ${recipientCount.toLocaleString()} recipients exceeds the hard limit of 1,000. Split the audience into smaller campaigns.`);
+        }
+
+        const firstConfirm = window.confirm(
+          `RECIPIENT REVIEW\n\nCampaign: ${campaign.name}\nAudience: ${audienceLabels[campaign.audience_type] ?? campaign.audience_type}\nRecipients: ${recipientCount.toLocaleString()}\n\nPreparing freezes this audience but sends no emails yet. Continue?`
+        );
+        if (!firstConfirm) return;
+
+        if (recipientCount > 100) {
+          const requiredPhrase = `CONFIRM ${recipientCount}`;
+          const typed = window.prompt(
+            `HIGH-VOLUME CAMPAIGN\n\nThis campaign contains ${recipientCount.toLocaleString()} recipients. To continue, type exactly:\n${requiredPhrase}`
+          );
+          if (typed !== requiredPhrase) {
+            setCampaignActionMessage("Initialization cancelled. The confirmation phrase did not match.");
+            return;
+          }
+        }
+        requestBody = { mode: "initialize", confirm_recipient_count: recipientCount };
+      }
+
       const res = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/send`, {
         method: "POST",
         headers,
-        body: JSON.stringify(mode === "initialize" ? { mode: "initialize" } : { mode: "process", batch_size: 10 }),
+        body: JSON.stringify(requestBody),
       });
       const json: ApiResponse = await res.json();
       if (!res.ok || json.success === false) {
@@ -509,6 +548,124 @@ export default function CampaignManager() {
       setCampaignActionId(null);
     }
   };
+
+  const runPauseResumeAction = async (campaign: Campaign, mode: "pause" | "resume") => {
+    setCampaignActionError("");
+    setCampaignActionMessage("");
+    const promptText = mode === "pause"
+      ? `Pause "${campaign.name}"? An email already in-flight may finish, but the next recipient should not be started.`
+      : `Resume "${campaign.name}"? Uncertain recipient outcomes must be resolved before resuming.`;
+    if (!window.confirm(promptText)) return;
+    setCampaignActionId(campaign.id);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/send`, {
+        method: "POST", headers, body: JSON.stringify({ mode }),
+      });
+      const json: ApiResponse = await res.json();
+      if (!res.ok || json.success === false) throw new Error(json.error || json.message || `Campaign ${mode} failed.`);
+      setCampaignActionMessage(json.message || `Campaign ${mode} successful.`);
+      await load();
+    } catch (e) {
+      setCampaignActionError(e instanceof Error ? e.message : `Campaign ${mode} failed.`);
+    } finally {
+      setCampaignActionId(null);
+    }
+  };
+
+
+  const runInterruptedBatchRecovery = async (campaign: Campaign) => {
+    setCampaignActionError("");
+    setCampaignActionMessage("");
+    const confirmed = window.confirm(
+      `INTERRUPTED BATCH RECOVERY\n\nCampaign: ${campaign.name}\n\nThis will mark processing recipients older than 15 minutes as UNCERTAIN. It will NOT resend them because the provider may already have accepted the email. The campaign must remain paused. Continue?`
+    );
+    if (!confirmed) return;
+    setCampaignActionId(campaign.id);
+    try {
+      const headers = await authHeaders();
+      const res = await fetch(`/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/send`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ mode: "recover" }),
+      });
+      const json: ApiResponse = await res.json();
+      if (!res.ok || json.success === false) throw new Error(json.error || json.message || "Interrupted batch recovery failed.");
+      setCampaignActionMessage(json.message || "Recovery review completed. No emails were resent.");
+      await load();
+    } catch (e) {
+      setCampaignActionError(e instanceof Error ? e.message : "Interrupted batch recovery failed.");
+    } finally {
+      setCampaignActionId(null);
+    }
+  };
+
+  const deleteCampaign = async (campaign: Campaign) => {
+    if (campaign.status === "sending" || campaign.status === "paused") {
+      setError("Sending or paused campaigns cannot be deleted.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `PERMANENT DELETION\n\n` +
+        `Campaign: "${campaign.name}"\n\n` +
+        `This will permanently delete the campaign and all its recipient records and history.\n\n` +
+        `This action cannot be undone. Continue?`
+    );
+
+    if (!confirmed) return;
+
+    setError("");
+    setMessage("");
+    setCampaignActionError("");
+    setCampaignActionMessage("");
+    setCampaignActionId(campaign.id);
+
+    try {
+      const headers = await authHeaders();
+
+      const res = await fetch(
+        `/api/admin/email/campaigns/${encodeURIComponent(campaign.id)}/delete`,
+        {
+          method: "DELETE",
+          headers,
+        }
+      );
+
+      const json: ApiResponse = await res.json();
+
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || "Campaign deletion failed.");
+      }
+
+      setMessage(json.message || "Campaign deleted successfully.");
+
+      // Close any modal belonging to the deleted campaign
+      if (previewCampaign?.id === campaign.id) {
+        setPreviewCampaign(null);
+        setPreviewData(null);
+      }
+
+      if (monitorCampaign?.id === campaign.id) {
+        setMonitorCampaign(null);
+        setMonitorData(null);
+      }
+
+      if (testCampaign?.id === campaign.id) {
+        setTestCampaign(null);
+        setTestRecipient("");
+      }
+
+      await load();
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Unable to delete campaign."
+      );
+    } finally {
+      setCampaignActionId(null);
+    }
+  };
+
 
 
   const updateField = (key: keyof typeof emptyForm, value: string) => {
@@ -916,12 +1073,33 @@ export default function CampaignManager() {
                           >
                             Test Email
                           </button>
+
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => deleteCampaign(c)}
+                            disabled={campaignActionId !== null}
+                            style={{
+                              color: "#dc2626",
+                              borderColor: "rgba(220,38,38,.35)",
+                            }}
+                          >
+                            {campaignActionId === c.id ? "Deleting…" : "Delete Campaign"}
+                          </button>
                         </div>
                       ) : c.status === "sending" ? (
                         <div style={{ display: "flex", gap: 7, flexWrap: "wrap", alignItems: "center" }}>
                           <span style={{ fontSize: 12, color: "var(--muted)" }}>Sending · batch size 10</span>
                           <button type="button" className="sq-button-secondary" onClick={() => openMonitor(c)} disabled={monitorLoading}>
                             Monitor
+                          </button>
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => runPauseResumeAction(c, "pause")}
+                            disabled={campaignActionId !== null || saving || testSending}
+                          >
+                            {campaignActionId === c.id ? "Pausing…" : "Pause Campaign"}
                           </button>
                           <button
                             type="button"
@@ -932,12 +1110,41 @@ export default function CampaignManager() {
                             {campaignActionId === c.id ? "Processing…" : "Send Next Batch (10)"}
                           </button>
                         </div>
+                      ) : c.status === "paused" ? (
+                        <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
+                          <button type="button" className="sq-button-secondary" onClick={() => openMonitor(c)} disabled={monitorLoading}>Monitor</button>
+                          <button type="button" className="sq-button-secondary" onClick={() => runInterruptedBatchRecovery(c)} disabled={campaignActionId !== null || saving || testSending}>{campaignActionId === c.id ? "Recovering…" : "Recover Interrupted Batch"}</button>
+                          <button type="button" className="sq-button-primary" onClick={() => runPauseResumeAction(c, "resume")} disabled={campaignActionId !== null || saving || testSending}>
+                            {campaignActionId === c.id ? "Resuming…" : "Resume Campaign"}
+                          </button>
+                          <span style={{ fontSize: 12, color: "var(--muted)" }}>Paused · resolve uncertain outcomes before resuming</span>
+                        </div>
                       ) : (
                         <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
-                          <button type="button" className="sq-button-secondary" onClick={() => openMonitor(c)} disabled={monitorLoading}>
+                          <button
+                            type="button"
+                            className="sq-button-secondary"
+                            onClick={() => openMonitor(c)}
+                            disabled={monitorLoading}
+                          >
                             Monitor
                           </button>
                           <span style={{ fontSize: 12, color: "var(--muted)" }}>Read-only</span>
+
+                          {(c.status === "sent" || c.status === "cancelled") && (
+                            <button
+                              type="button"
+                              className="sq-button-secondary"
+                              onClick={() => deleteCampaign(c)}
+                              disabled={campaignActionId !== null}
+                              style={{
+                                color: "#dc2626",
+                                borderColor: "rgba(220,38,38,.35)",
+                              }}
+                            >
+                              {campaignActionId === c.id ? "Deleting…" : "Delete Campaign"}
+                            </button>
+                          )}
                         </div>
                       )}
                     </td>

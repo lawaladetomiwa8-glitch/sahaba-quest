@@ -1,3 +1,4 @@
+
 import "server-only";
 
 type SendEmailAttachment = {
@@ -19,6 +20,13 @@ type SendEmailResult = {
   success: boolean;
   id?: string;
   error?: string;
+
+  // New outcome classification
+  outcome?: "success" | "failed" | "uncertain";
+
+  // True when the email may have been accepted by Resend,
+  // but we cannot safely confirm the outcome.
+  uncertain?: boolean;
 };
 
 export async function sendEmail({
@@ -39,6 +47,8 @@ export async function sendEmail({
 
     return {
       success: false,
+      outcome: "failed",
+      uncertain: false,
       error: "Resend API key is not configured.",
     };
   }
@@ -50,6 +60,8 @@ export async function sendEmail({
 
     return {
       success: false,
+      outcome: "failed",
+      uncertain: false,
       error: "Resend sender email is not configured.",
     };
   }
@@ -77,8 +89,7 @@ export async function sendEmail({
           content: attachment.content,
           ...(attachment.contentType
             ? {
-                content_type:
-                  attachment.contentType,
+                content_type: attachment.contentType,
               }
             : {}),
         })
@@ -105,37 +116,67 @@ export async function sendEmail({
       data = null;
     }
 
-    if (!response.ok) {
-      console.error(
-        "Resend email error:",
-        data
-      );
-
+    // Confirmed successful HTTP response.
+    if (response.ok) {
       return {
-        success: false,
-        error:
-          data?.message ||
-          data?.error ||
-          "Resend failed to send the email.",
+        success: true,
+        outcome: "success",
+        uncertain: false,
+        id: data?.id,
       };
     }
 
+    const errorMessage =
+      data?.message ||
+      data?.error ||
+      `Resend returned HTTP ${response.status}.`;
+
+    console.error("Resend email error:", {
+      status: response.status,
+      data,
+    });
+
+    // Server-side errors can be ambiguous: the provider may have
+    // processed the request before encountering or returning an error.
+    if (response.status >= 500) {
+      return {
+        success: false,
+        outcome: "uncertain",
+        uncertain: true,
+        error: errorMessage,
+      };
+    }
+
+    // A 408 Request Timeout is treated conservatively.
+    if (response.status === 408) {
+      return {
+        success: false,
+        outcome: "uncertain",
+        uncertain: true,
+        error: errorMessage,
+      };
+    }
+
+    // Other non-success HTTP responses are treated as rejected requests.
     return {
-      success: true,
-      id: data?.id,
+      success: false,
+      outcome: "failed",
+      uncertain: false,
+      error: errorMessage,
     };
   } catch (error) {
-    console.error(
-      "Resend request failed:",
-      error
-    );
+    // A network exception does not prove that Resend failed to accept
+    // the request. The connection may have been lost after acceptance.
+    console.error("Resend request outcome is uncertain:", error);
 
     return {
       success: false,
+      outcome: "uncertain",
+      uncertain: true,
       error:
         error instanceof Error
           ? error.message
-          : "Unknown email error.",
+          : "Network error: email delivery outcome is uncertain.",
     };
   }
 }

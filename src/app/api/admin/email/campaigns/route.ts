@@ -74,7 +74,14 @@ export async function POST(request: NextRequest) {
         ? body.reply_to.trim()
         : null;
 
-    const allowedAudiences = ["all", "individual", "family", "school", "custom"];
+    const allowedAudiences = [
+  "all",
+  "free",
+  "individual",
+  "family",
+  "school",
+  "custom",
+];
     const audienceType =
       typeof body.audience_type === "string" ? body.audience_type : "all";
 
