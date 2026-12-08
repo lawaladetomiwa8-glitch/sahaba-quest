@@ -101,7 +101,13 @@ const FOOTER_SPONSORS = [
     name: "Sheedah's Hub",
     logo: "https://cdn.phototourl.com/member/2026-11-01-e7dd8abb-8f3b-42fd-a26c-de919cd287b2.jpg",
     whatsapp: "https://wa.me/2347072645900",
-    caption: "Sponsored Competition Sponsor",
+    caption: "Sahaba Quest Sponsor",
+  },
+  {
+    name: "Ar Rashaad Academy",
+    logo: "https://cdn.phototourl.com/anon/2026-12-08-5ed63404-5fc4-4c2c-b4f3-3333c0c67a63.webp",
+    whatsapp: "https://wa.me/2348134081524",
+    caption: "Sahaba Quest Sponsor",
   },
 ];
 
@@ -485,27 +491,47 @@ export default function SiteFooter() {
 
             <div className="sq-footer-sponsor-list">
               {FOOTER_SPONSORS.map((sponsor) => (
-                <a
-                  className="sq-footer-sponsor-card"
-                  key={sponsor.name}
-                  href={sponsor.whatsapp}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Contact ${sponsor.name} on WhatsApp`}
-                >
-                  <div className="sq-footer-sponsor-logo">
-                    <img
-                      src={sponsor.logo}
-                      alt={`${sponsor.name} logo`}
-                      loading="lazy"
-                    />
-                  </div>
+                <div className="sq-footer-sponsor-card" key={sponsor.name}>
+                  {sponsor.whatsapp ? (
+                    <a
+                      className="sq-footer-sponsor-logo"
+                      href={sponsor.whatsapp}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Contact ${sponsor.name} on WhatsApp`}
+                      title={`Contact ${sponsor.name} on WhatsApp`}
+                    >
+                      <img
+                        src={sponsor.logo}
+                        alt={`${sponsor.name} logo`}
+                        loading="lazy"
+                      />
+                    </a>
+                  ) : (
+                    <div className="sq-footer-sponsor-logo">
+                      <img
+                        src={sponsor.logo}
+                        alt={`${sponsor.name} logo`}
+                        loading="lazy"
+                      />
+                    </div>
+                  )}
                   <div className="sq-footer-sponsor-details">
                     <span className="sq-footer-sponsor-name">{sponsor.name}</span>
                     <span className="sq-footer-sponsor-label">{sponsor.caption}</span>
-                    <span className="sq-footer-sponsor-action">Chat on WhatsApp</span>
+                    {sponsor.whatsapp && (
+                      <a
+                        className="sq-footer-sponsor-action"
+                        href={sponsor.whatsapp}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Contact ${sponsor.name} on WhatsApp`}
+                      >
+                        Chat on WhatsApp
+                      </a>
+                    )}
                   </div>
-                </a>
+                </div>
               ))}
             </div>
           </section>
@@ -1169,7 +1195,7 @@ export default function SiteFooter() {
         .sq-footer-sponsor-card {
           color: inherit;
           text-decoration: none;
-          cursor: pointer;
+          cursor: default;
           transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
         }
 
@@ -1189,10 +1215,17 @@ export default function SiteFooter() {
         }
 
         .sq-footer-sponsor-action {
+          display: inline-block;
           color: #d1f5ed;
           font-size: 11px;
           font-weight: 700;
           line-height: 1.3;
+          text-decoration: none;
+        }
+
+        .sq-footer-sponsor-action:hover {
+          color: #ffffff;
+          text-decoration: underline;
         }
 
         .sq-footer-sponsor-list {
