@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import { AppNavbar } from "../../components/ui";
+import MuslimAd from "../../components/MuslimAd";
 
 type Competition = {
   id: string;
@@ -394,6 +395,13 @@ export default function SponsoredCompetitionsPage() {
         </div>
       </section>
 
+      {/* MUSLIM AD NETWORK: 300x250 AD FOR TABLET AND MOBILE */}
+      <section className="sq-sponsored-mobile-ad" aria-label="Advertisement">
+        <MuslimAd size="medium" />
+      </section>
+
+      <div className="sq-sponsored-content-layout">
+        <div className="sq-sponsored-main-content">
       {(accountType === "free" || accountType === "individual") && (
         <section className="sq-access-banner">
           <div className="sq-access-icon">🏆</div>
@@ -562,6 +570,13 @@ export default function SponsoredCompetitionsPage() {
           </div>
         </div>
       </section>
+        </div>
+
+        {/* MUSLIM AD NETWORK: 300x600 DESKTOP HALF-PAGE AD */}
+        <aside className="sq-sponsored-desktop-ad" aria-label="Advertisement">
+          <MuslimAd size="halfPage" />
+        </aside>
+      </div>
 
       <style jsx>{`
         .sq-sponsored-page {
@@ -570,6 +585,33 @@ export default function SponsoredCompetitionsPage() {
           margin: 0 auto;
           padding: 24px 0 64px;
           overflow-x: clip;
+        }
+
+        .sq-sponsored-content-layout {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) 300px;
+          gap: 24px;
+          align-items: start;
+          margin-top: 24px;
+        }
+
+        .sq-sponsored-main-content {
+          min-width: 0;
+        }
+
+        .sq-sponsored-mobile-ad {
+          display: none;
+        }
+
+        .sq-sponsored-desktop-ad {
+          display: flex;
+          justify-content: center;
+          align-items: flex-start;
+          width: 300px;
+          min-width: 0;
+          overflow: hidden;
+          position: sticky;
+          top: 24px;
         }
 
         .sq-sponsored-hero {
@@ -1850,6 +1892,24 @@ export default function SponsoredCompetitionsPage() {
         @media (max-width: 1050px) {
           .sq-sponsored-page {
             width: min(100% - 36px, 1320px);
+          }
+
+          .sq-sponsored-content-layout {
+            display: block;
+          }
+
+          .sq-sponsored-desktop-ad {
+            display: none;
+          }
+
+          .sq-sponsored-mobile-ad {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            width: 100%;
+            max-width: 100%;
+            margin: 24px auto 0;
+            overflow: hidden;
           }
 
           .sq-sponsored-hero {

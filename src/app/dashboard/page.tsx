@@ -8,6 +8,8 @@ import { supabase } from "../../lib/supabase";
 
 import { AppNavbar } from "../../components/ui";
 
+import MuslimAd from "../../components/MuslimAd";
+
 type AccountType = "free" | "individual" | "family";
 
 type Profile = {
@@ -103,6 +105,19 @@ type SubscriptionQueryResult = {
 export default function DashboardPage() {
 
   const router = useRouter();
+
+  // Use the compact ad format on tablet/mobile and the half-page format on desktop.
+  const [isCompactAdViewport, setIsCompactAdViewport] = useState(false);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 800px)");
+    const updateAdViewport = () => setIsCompactAdViewport(mediaQuery.matches);
+
+    updateAdViewport();
+    mediaQuery.addEventListener("change", updateAdViewport);
+
+    return () => mediaQuery.removeEventListener("change", updateAdViewport);
+  }, []);
 
   const [profile, setProfile] =
 
@@ -1792,6 +1807,37 @@ export default function DashboardPage() {
 
           </div>
 
+        </section>
+
+        {/* MUSLIM AD NETWORK: RESPONSIVE DASHBOARD AD */}
+        <section
+          aria-label="Advertisement"
+          style={{
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            width: "100%",
+            maxWidth: "100%",
+            marginTop: "20px",
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              width: "300px",
+              maxWidth: "100%",
+              minWidth: 0,
+              display: "flex",
+              justifyContent: "center",
+              overflow: "hidden",
+            }}
+          >
+            {isCompactAdViewport ? (
+              <MuslimAd size="medium" />
+            ) : (
+              <MuslimAd size="halfPage" />
+            )}
+          </div>
         </section>
 
         {/* SUBSCRIPTION */}
