@@ -111,6 +111,19 @@ function splitText(value: string | null) {
 export default function SponsoredCompetitionsPage() {
   const router = useRouter();
 
+  // Match the Dashboard ad behaviour: mount only the ad size for the current viewport.
+  const [isCompactAdViewport, setIsCompactAdViewport] = useState(false);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 1050px)");
+    const updateAdViewport = () => setIsCompactAdViewport(mediaQuery.matches);
+
+    updateAdViewport();
+    mediaQuery.addEventListener("change", updateAdViewport);
+
+    return () => mediaQuery.removeEventListener("change", updateAdViewport);
+  }, []);
+
   const [accountType, setAccountType] = useState<AccountType | null>(null);
   const [competitions, setCompetitions] = useState<Competition[]>([]);
   const [loading, setLoading] = useState(true);
@@ -396,9 +409,11 @@ export default function SponsoredCompetitionsPage() {
       </section>
 
       {/* MUSLIM AD NETWORK: 300x250 AD FOR TABLET AND MOBILE */}
-      <section className="sq-sponsored-mobile-ad" aria-label="Advertisement">
-        <MuslimAd size="medium" />
-      </section>
+      {isCompactAdViewport && (
+        <section className="sq-sponsored-mobile-ad" aria-label="Advertisement">
+          <MuslimAd size="medium" />
+        </section>
+      )}
 
       <div className="sq-sponsored-content-layout">
         <div className="sq-sponsored-main-content">
@@ -573,9 +588,11 @@ export default function SponsoredCompetitionsPage() {
         </div>
 
         {/* MUSLIM AD NETWORK: 300x600 DESKTOP HALF-PAGE AD */}
-        <aside className="sq-sponsored-desktop-ad" aria-label="Advertisement">
-          <MuslimAd size="halfPage" />
-        </aside>
+        {!isCompactAdViewport && (
+          <aside className="sq-sponsored-desktop-ad" aria-label="Advertisement">
+            <MuslimAd size="halfPage" />
+          </aside>
+        )}
       </div>
 
       <style jsx>{`
