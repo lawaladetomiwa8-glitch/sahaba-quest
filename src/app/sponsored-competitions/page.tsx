@@ -111,8 +111,9 @@ function splitText(value: string | null) {
 export default function SponsoredCompetitionsPage() {
   const router = useRouter();
 
-  // Match the Dashboard ad behaviour: mount only the ad size for the current viewport.
-  const [isCompactAdViewport, setIsCompactAdViewport] = useState(false);
+  // Match the Dashboard ad behaviour: wait for the viewport before mounting an ad.
+  // This prevents mobile visitors from briefly loading the desktop ad format.
+  const [isCompactAdViewport, setIsCompactAdViewport] = useState<boolean | null>(null);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 1050px)");
@@ -409,7 +410,7 @@ export default function SponsoredCompetitionsPage() {
       </section>
 
       {/* MUSLIM AD NETWORK: 300x250 AD FOR TABLET AND MOBILE */}
-      {isCompactAdViewport && (
+      {isCompactAdViewport === true && (
         <section className="sq-sponsored-mobile-ad" aria-label="Advertisement">
           <MuslimAd size="medium" />
         </section>
@@ -588,7 +589,7 @@ export default function SponsoredCompetitionsPage() {
         </div>
 
         {/* MUSLIM AD NETWORK: 300x600 DESKTOP HALF-PAGE AD */}
-        {!isCompactAdViewport && (
+        {isCompactAdViewport === false && (
           <aside className="sq-sponsored-desktop-ad" aria-label="Advertisement">
             <MuslimAd size="halfPage" />
           </aside>

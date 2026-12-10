@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import { AppNavbar } from "../../components/ui";
+import MuslimAd from "../../components/MuslimAd";
 
 type LeaderboardRow = {
   user_id: string;
@@ -1364,6 +1365,9 @@ export default function LeaderboardPage() {
                     </div>
                   </section>
                 )}
+
+              {/* LEADERBOARD ADVERTISEMENT */}
+              <MuslimAd size="medium" />
 
               {/* PLAYER RANKINGS */}
               <section

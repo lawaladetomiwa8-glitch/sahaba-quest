@@ -106,8 +106,11 @@ export default function DashboardPage() {
 
   const router = useRouter();
 
-  // Use the compact ad format on tablet/mobile and the half-page format on desktop.
-  const [isCompactAdViewport, setIsCompactAdViewport] = useState(false);
+  // Wait until the viewport is known before mounting an ad.
+  // This prevents a mobile visitor from briefly loading the desktop half-page tag.
+  const [isCompactAdViewport, setIsCompactAdViewport] = useState<boolean | null>(
+    null
+  );
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 800px)");
@@ -1832,7 +1835,7 @@ export default function DashboardPage() {
               overflow: "hidden",
             }}
           >
-            {isCompactAdViewport ? (
+            {isCompactAdViewport === null ? null : isCompactAdViewport ? (
               <MuslimAd size="medium" />
             ) : (
               <MuslimAd size="halfPage" />

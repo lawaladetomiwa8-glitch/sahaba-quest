@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
+import MuslimAd from "../components/MuslimAd";
 
 import { supabase } from "../lib/supabase";
 
@@ -1385,6 +1386,20 @@ export default function Home() {
 
             </section>
 
+          </div>
+
+          {/* MUSLIM AD NETWORK: HOMEPAGE MEDIUM RECTANGLE */}
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "300px",
+              margin: "28px auto 12px",
+              display: "flex",
+              justifyContent: "center",
+              alignItems: "center",
+            }}
+          >
+            <MuslimAd size="medium" />
           </div>
 
           {/* WHAT IS SAHABA QUEST */}

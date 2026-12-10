@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { AppNavbar } from "../../components/ui";
+import MuslimAd from "../../components/MuslimAd";
 
 import { supabase } from "../../lib/supabase";
 
@@ -1099,6 +1100,10 @@ export default function QuestArenaPage() {
           )}
 
 
+
+          <div className="arena-ad-placement">
+            <MuslimAd size="medium" />
+          </div>
 
           <section className="arena-rules-note">
 
