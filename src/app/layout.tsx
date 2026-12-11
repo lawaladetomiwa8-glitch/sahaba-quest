@@ -62,6 +62,11 @@ const structuredData = {
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
 
+  // MUSLIM AD NETWORK WEBSITE VERIFICATION
+  other: {
+    "man-site-verification": "5662e3dd4f4493702491f00ed5c9e3de",
+  },
+
   title: {
     default: "Sahaba Quest | Islamic Quiz Games & Learning",
     template: "%s | Sahaba Quest",
