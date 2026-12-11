@@ -1,7 +1,7 @@
-
 import type { Metadata } from "next";
 import "./globals.css";
 import SiteFooter from "@/components/SiteFooter";
+import GlobalAdPopup from "@/components/GlobalAdPopup";
 import { Analytics } from "@vercel/analytics/next";
 
 const SITE_URL = "https://www.sahabaquest.com.ng";
@@ -192,6 +192,9 @@ export default function RootLayout({
         />
 
         {children}
+
+        {/* GLOBAL MUSLIM AD NETWORK POPUP: INITIAL PAGE + EVERY ROUTE CHANGE */}
+        <GlobalAdPopup />
 
         <SiteFooter />
 
