@@ -470,6 +470,11 @@ export default function SponsoredCompetitionsPage() {
         </section>
       )}
 
+      {/* MUSLIM AD NETWORK: INLINE 300x250 PLACEMENT */}
+      <section className="sq-sponsored-inline-ad" aria-label="Advertisement">
+        <MuslimAd size="medium" />
+      </section>
+
       <section className="sq-feature-strip" id="how-it-works">
         <div className="sq-section-heading compact">
           <div>
@@ -506,6 +511,11 @@ export default function SponsoredCompetitionsPage() {
         </div>
       </section>
 
+      {/* MUSLIM AD NETWORK: INLINE 300x250 PLACEMENT */}
+      <section className="sq-sponsored-inline-ad" aria-label="Advertisement">
+        <MuslimAd size="medium" />
+      </section>
+
       {active.length > 1 && (
         <section className="sq-competition-section">
           <SectionTitle
@@ -525,6 +535,11 @@ export default function SponsoredCompetitionsPage() {
           </div>
         </section>
       )}
+
+      {/* MUSLIM AD NETWORK: INLINE 300x250 PLACEMENT */}
+      <section className="sq-sponsored-inline-ad" aria-label="Advertisement">
+        <MuslimAd size="medium" />
+      </section>
 
       {ended.length > 0 && (
         <section className="sq-competition-section sq-past-section">
@@ -548,6 +563,11 @@ export default function SponsoredCompetitionsPage() {
         </section>
       )}
 
+      {/* MUSLIM AD NETWORK: INLINE 300x250 PLACEMENT */}
+      <section className="sq-sponsored-inline-ad" aria-label="Advertisement">
+        <MuslimAd size="medium" />
+      </section>
+
       {competitions.length === 0 && (
         <section className="sq-empty-state">
           <div className="sq-empty-icon">🏆</div>
@@ -559,6 +579,11 @@ export default function SponsoredCompetitionsPage() {
           </p>
         </section>
       )}
+
+      {/* MUSLIM AD NETWORK: INLINE 300x250 PLACEMENT */}
+      <section className="sq-sponsored-inline-ad" aria-label="Advertisement">
+        <MuslimAd size="medium" />
+      </section>
 
       <section className="sq-sponsored-bottom">
         <div>
@@ -615,6 +640,21 @@ export default function SponsoredCompetitionsPage() {
 
         .sq-sponsored-main-content {
           min-width: 0;
+        }
+
+        .sq-sponsored-inline-ad {
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
+          margin: 26px auto;
+          overflow: hidden;
+        }
+
+        .sq-sponsored-inline-ad > :global(*) {
+          max-width: 100%;
         }
 
         .sq-sponsored-mobile-ad {

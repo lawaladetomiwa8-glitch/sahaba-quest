@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../lib/supabase";
 import { AppNavbar } from "./ui";
+import MuslimAd from "./MuslimAd";
 
 type DailyQuestStatus = {
   quest_id: string;
@@ -402,6 +403,7 @@ export default function DailyQuestPage({
             )}
           </div>
         ) : finished ? (
+          <>
           <div style={cardStyle}>
             <div style={badgeStyle}>DAILY QUEST COMPLETE</div>
 
@@ -467,6 +469,10 @@ export default function DailyQuestPage({
               </button>
             </div>
           </div>
+          <div style={{ marginTop: "22px", display: "flex", justifyContent: "center" }}>
+            <MuslimAd size="xxLargeBanner" />
+          </div>
+          </>
         ) : !question ? (
           <>
             <section style={heroStyle}>
@@ -517,8 +523,15 @@ export default function DailyQuestPage({
                   : "One completed Daily Quest per day. Your XP goes directly to your normal progress."}
               </p>
             </section>
+            <div style={{ marginTop: "24px", display: "flex", justifyContent: "center" }}>
+              <MuslimAd size="medium" />
+            </div>
+            <div style={{ marginTop: "20px", display: "flex", justifyContent: "center" }}>
+              <MuslimAd size="xxLargeBanner" />
+            </div>
 </>
         ) : (
+          <>
           <section>
             <div
               style={{
@@ -710,6 +723,10 @@ export default function DailyQuestPage({
               )}
             </div>
           </section>
+          <div style={{ marginTop: "22px", display: "flex", justifyContent: "center" }}>
+            <MuslimAd size="xxLargeBanner" />
+          </div>
+          </>
         )}
       </div>
     </main>

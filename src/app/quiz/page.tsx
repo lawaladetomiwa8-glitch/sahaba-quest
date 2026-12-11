@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import { AppNavbar } from "../../components/ui";
+import MuslimAd from "../../components/MuslimAd";
 
 type AccountType =
   | "free"
@@ -2070,6 +2071,9 @@ export default function QuizPage() {
             Session: {sessionId}
           </div>
         </div>
+
+        {/* Muslim Ad Network - Quiz Page */}
+        <MuslimAd size="xxLargeBanner" />
       </div>
       <style jsx global>{`
         /* Mobile-first refinements for the timed individual quiz.

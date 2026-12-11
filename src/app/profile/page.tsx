@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "../../lib/supabase";
 import { AppNavbar } from "../../components/ui";
+import MuslimAd from "../../components/MuslimAd";
 
 type AccountType = "free" | "individual" | "family";
 
@@ -858,6 +859,9 @@ export default function ProfilePage() {
               </div>
             </div>
           </section>
+
+          {/* Muslim Ad Network - Profile Page */}
+          <MuslimAd size="xxLargeBanner" />
         </div>
       </main>
 
